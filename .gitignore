@@ -1,0 +1,5 @@
+.venv/
+__pycache__/
+*.pyc
+data/daily_sales.csv
+data/monthly.csv
