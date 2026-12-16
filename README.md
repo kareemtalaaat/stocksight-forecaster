@@ -1,0 +1,307 @@
+# StockSight Demand Forecaster
+
+A leakage-safe, backtested six-month demand forecast with 80% prediction
+intervals for 30 store-item series at a fictional retail chain, NileMart.
+
+The planner's question: *how many units of each item will each store sell in
+each of the next six months, and how far should I trust that number?*
+
+**Headline:** Holt-Winters beats the planner's current method (copy last year's
+number, the seasonal naive forecast) by **33.3% on MAE** on a holdout it never
+saw: **17.51 units against 26.27** per series-month. Its bias is **−7.59**, so it
+tends to forecast slightly low, and its 80% interval contained the actual value
+**75%** of the time on the holdout against the 80% it claims.
+
+Everything below is produced by one command and every number is in `outputs/`.
+
+---
+
+## 1. The plan, fixed before any model was fitted
+
+`PLAN.md` was written first and was not edited afterwards.
+
+| Decision | Value |
+| --- | --- |
+| Horizon | 6 months |
+| Development window | 54 months, 2019-01 to 2023-06 |
+| Backtest | 3 expanding-window folds, 6 test months each |
+| Fold 1 | train 2019-01 to 2021-12, test 2022-01 to 2022-06 |
+| Fold 2 | train 2019-01 to 2022-06, test 2022-07 to 2022-12 |
+| Fold 3 | train 2019-01 to 2022-12, test 2023-01 to 2023-06 |
+| Final holdout | 2023-07 to 2023-12, scored once |
+| Interval level | 80% |
+| Champion rule | lowest mean MAE ratio to seasonal naive over the development folds, among the methods scored on all 30 series |
+
+The holdout was opened once, after the champion rule had been applied to the
+backtest. Nothing was tuned after that.
+
+---
+
+## 2. Data
+
+### 2.1 The generator
+
+No real sales file was supplied, so `src/generate_data.py` writes one with a
+fixed seed (42) and the same values every time.
+
+| Column | Meaning |
+| --- | --- |
+| `date` | calendar day, 2019-01-01 to 2023-12-31 |
+| `store` | `S1` to `S5` |
+| `item` | `I1` to `I6` |
+| `units` | integer units sold that day, never negative |
+
+48,395 rows, 30 series, 501,783 units in total. The generator puts in the traps
+the brief asks for, and each one is checked by a printed number:
+
+| Trap | How it is built | Evidence in the data |
+| --- | --- | --- |
+| Different volume levels | item base rates 5 to 20 units/day, store multipliers 0.65 to 1.35 | monthly series means from about 1 to 800 units |
+| Trend | yearly growth per item, from −4% to +14% | group G2 declines, G4 grows |
+| Weekly seasonality | weekend uplift per item, 5% to 35% | 8,688 zero-sales days, concentrated in the low-volume item |
+| Yearly seasonality | sinusoid with a December bump, amplitude 8% to 30% | seasonality strength 0.10 to 0.30 by group |
+| Noise | Poisson draws around the mean | integer counts, no fractional units |
+| One low-volume item with zero months | item I6 at 0.06 units/day | **57 zero-unit months** across the five stores |
+| One item launched late | item I5 first sells on 2022-07-01 | 18 months of history, five series |
+
+### 2.2 Monthly aggregation and completeness
+
+`src/build_monthly.py` sums daily units per calendar month: 30 series x 60
+months, 1,590 rows. Before the table is used, every series-month is checked
+against the number of days it should contain, taking the launch date into
+account for item I5. **No series-month is incomplete**, and
+`outputs/completeness_report.csv` lists every one of them with its day count so
+the claim can be checked rather than trusted. Five series have 18 months of
+history rather than 60; they are never dropped, only flagged.
+
+---
+
+## 3. Layout
+
+```
+src/config.py          every fixed setting, including the fold design
+src/generate_data.py   seeded daily generator
+src/build_monthly.py   monthly table, completeness checks
+src/cluster_series.py  k-means grouping, silhouette, stability, profiles
+src/features.py        the only place lag/rolling/calendar features are built
+src/backtest.py        folds, four methods, metrics, pooled intervals
+src/final_forecast.py  one-time holdout, refit on 60 months, forecast_future.csv
+src/run_all.py         runs the five steps in order
+tests/                 leakage test, fold checks, metric checks (11 tests)
+outputs/               every table and figure the report quotes
+report/REPORT.md       the two-page report for the planner
+PLAN.md                the plan, written before modelling
+```
+
+---
+
+## 4. Install and run
+
+Python 3.10 or later.
+
+```bash
+python -m venv .venv
+source .venv/bin/activate          # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+python -m src.run_all              # regenerates every output, about 15 s
+python -m pytest tests/ -q         # 11 tests, about 1 s
+```
+
+Runtime on this machine, measured: data 0.2 s, monthly 0.3 s, grouping 0.7 s,
+backtest 9.6 s, holdout and forecast 3.8 s, **14.6 s in total**. The slow step
+is SARIMA, which is limited to 6 series by design.
+
+`data/daily_sales.csv` and `data/monthly.csv` are regenerated and are listed in
+`.gitignore`; every table in `outputs/` is small enough to commit and is
+committed, so the numbers in the report can be checked without running anything.
+
+---
+
+## 5. Metrics and sign conventions
+
+| Metric | Definition | How to read it |
+| --- | --- | --- |
+| MAE | mean of \|forecast − actual\| over the six months of a fold | in units, so it is comparable within a series but not across series of different size |
+| sMAPE | mean of 2\|forecast − actual\| / (\|actual\| + \|forecast\|) × 100 | unit-free; unstable when both values are near zero, which is why it is reported beside MAE and never alone |
+| Bias | mean of **forecast − actual** | **positive means over-forecast**, negative means under-forecast |
+| MAPE | mean of \|forecast − actual\| / actual × 100 | reported only where every actual in the window is above zero; blank otherwise, because it is undefined at zero |
+| MAE ratio | method MAE ÷ seasonal-naive MAE on the same series and fold | below 1 beats the planner's current method, above 1 loses to it |
+
+The sign convention is checked by a test with a known array
+(`tests/test_metrics.py`), and the MAPE behaviour on a series with zero actuals
+is checked too.
+
+---
+
+## 6. Results on the development backtest
+
+All five methods see the same folds, the same series and the same six months.
+Means over all folds and series:
+
+| Method | Series scored | MAE | sMAPE | Bias | MAE ratio to seasonal naive | Best fold | Worst fold |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| **Holt-Winters** | 30 | **18.00** | 18.80 | −5.55 | **0.661** | 0.638 | 0.685 |
+| LightGBM | 30 | 23.82 | 25.44 | +2.38 | 1.008 | 0.932 | 1.071 |
+| SARIMA | 6 | 24.70 | 45.78 | −10.38 | 1.028 | 0.700 | 1.491 |
+| Seasonal naive | 30 | 31.40 | 27.82 | −18.42 | 1.000 | 1.000 | 1.000 |
+| Naive | 30 | 55.12 | 31.71 | −18.76 | 1.848 | 1.737 | 2.012 |
+
+Holt-Winters wins on every fold, with a ratio between 0.638 and 0.685, so the
+result is not one lucky window. LightGBM loses to the planner's copy-paste
+method overall (1.008) and only wins in fold 3 (0.932); a gradient-boosted model
+on 36 to 48 months of monthly history does not have enough rows to beat a
+seasonal smoothing model, and it says so honestly rather than being tuned until
+it looks better.
+
+By group (Holt-Winters against seasonal naive):
+
+| Group | Series | Profile | HW MAE | HW bias | HW ratio |
+| --- | --- | --- | --- | --- | --- |
+| G0 | 12 | medium volume, steady, strong seasonality, growing | 17.83 | −3.18 | 0.649 |
+| G1 | 4 | low volume, erratic, zero-sales months | 1.49 | −0.15 | 0.816 |
+| G2 | 5 | high volume, steady, strong seasonality, declining | 18.17 | +3.31 | 0.644 |
+| G3 | 5 | item I5, 18 months of history | 61.67 | −58.53 | 1.000 |
+| G4 | 3 | high volume, strong seasonality, growing | 21.96 | −9.41 | **0.326** |
+| G5 | 1 | low volume, erratic, 37% zero months | 0.68 | +0.03 | 0.715 |
+
+G3 is the honest exception: those five series have 6 months of history in the
+last fold, so every method falls back to seasonal naive there and the ratio is
+exactly 1.000. Their MAE of 61.67 looks bad only because the series are medium
+volume; nothing can forecast them well with six observations.
+
+### 6.1 Short-history rule, and how often it fired
+
+| History at the origin | Method used | Rows affected |
+| --- | --- | --- |
+| no observations yet | series excluded from that fold, listed in `outputs/skipped_series.csv` | 5 series in fold 2 (item I5) |
+| 1 to 11 months | naive | 0 |
+| 12 to 23 months | seasonal naive | 36 rows (item I5 in fold 3, all methods) |
+| 24 or more | full method | everything else |
+
+Holt-Winters chose its seasonal form by AIC on training data only:
+multiplicative for 246 of 480 series-folds, additive for 204, fallback for 30.
+
+---
+
+## 7. Prediction intervals
+
+Empirical 80% intervals for every method except SARIMA: three folds give only
+three errors per series and horizon, which is far too few to set a quantile, so
+errors are divided by the series level at the origin and pooled across all
+series and folds per method and horizon (30 series x 3 folds = 90 errors per
+horizon), then scaled back by each series' level.
+
+| Method | Window | n | Coverage | Mean width (units) | Mean width as share of level |
+| --- | --- | --- | --- | --- | --- |
+| Holt-Winters | backtest | 480 | 0.721 | 119.8 | 0.374 |
+| LightGBM | backtest | 480 | 0.794 | 186.1 | 0.511 |
+| Naive | backtest | 480 | 0.760 | 247.1 | 0.760 |
+| Seasonal naive | backtest | 480 | 0.535 | 147.6 | 0.447 |
+| SARIMA | backtest | 90 | 0.767 | see below | — |
+| **Holt-Winters** | **holdout** | 180 | **0.750** | **125.1** | 0.374 |
+
+Two findings worth stating plainly.
+
+**Holt-Winters' intervals are too narrow.** Coverage is 72.1% on the backtest
+and 75.0% on the holdout against the 80% claimed, so the interval is honest about
+its own optimism only if you read this table. The fix would be to widen the
+quantiles or to model the errors per horizon more carefully; the interval as
+shipped will be wrong about one month in four rather than one in five.
+
+**SARIMA's model-based intervals are unusable.** For one of the six series
+(S1-I3) the mean width is 75 units, which is sensible. For the other five it
+runs from 28,107 to 1.53 billion units, because the fitted models are not
+invertible: the worst row has an actual of 525 units and an upper bound of
+1,529,727,252. Its 76.7% coverage looks close to nominal only because the
+intervals are enormous. SARIMA is reported as required, and it is not the
+champion; no planner should be given those bounds.
+
+---
+
+## 8. The holdout, scored once
+
+| Method | Series | Months | MAE | Bias | sMAPE | Coverage | Mean width |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| **Holt-Winters** | 30 | 180 | **17.51** | −7.59 | 17.37 | 0.750 | 125.1 |
+| Seasonal naive | 30 | 180 | 26.27 | −18.30 | 21.08 | — | — |
+
+**33.3% lower MAE than the planner's current method**, with about a third of its
+bias (−7.59 against −18.30): Holt-Winters still forecasts low, but far less
+often and far less far.
+
+---
+
+## 9. The forecast the planner gets
+
+`outputs/forecast_future.csv`: 180 rows, 30 series x 6 months, 2024-01 to
+2024-06, with `forecast`, `lower`, `upper`, `method`, `limited_history` and a
+`method_note` that records which Holt-Winters variant produced each row. The
+five item-I5 series carry `limited_history = True` because they have 18 months
+of history; their forecasts come from seasonal naive and the planner should read
+them as a rough guide, not as a seasonally estimated forecast.
+
+`outputs/figures/fan_chart.png` shows two series with the 80% interval.
+
+---
+
+## 10. Leakage safety
+
+Every feature is built in one function, `src/features.py::series_row`, from
+`values[:origin + 1]` only. Lags and rolling statistics are computed inside each
+series, never across the stacked table. Calendar features describe the month
+being forecast, which is known at the origin.
+
+The automated test `tests/test_leakage.py` does four things:
+
+1. It changes the target from a chosen origin onward to 9,999 and asserts that
+   every feature of the origin row is unchanged.
+2. It runs the same check against a deliberately leaky builder whose rolling
+   mean is not shifted, and **asserts that the test fails there**, so the test is
+   shown to have teeth.
+3. It checks the supervised table's target index is always `origin + h`.
+4. It checks a lag and a rolling mean against hand-computed values on a known
+   array.
+
+`tests/test_folds.py` asserts for every fold that the training window ends
+before the test window starts, that the folds expand, that they do not overlap,
+and that none of them reaches the holdout. There is no shuffle anywhere in the
+code, no scaler fitted outside a fold, and the k-means grouping uses only the 54
+development months.
+
+---
+
+## 11. AI review log
+
+The assistant was used as a reviewer, not as the author. Each suggestion below
+was checked against the same folds or the same numbers, and the check decided.
+
+| # | Suggestion | Verdict | How it was checked |
+| --- | --- | --- | --- |
+| 1 | "Use one global rolling mean over the stacked 30-series table; it is faster than grouping." | **Rejected** | It pulls values from a different series. The lag and rolling values in `series_row` are computed from a single series slice, and the leakage test changes one series and confirms another is untouched. |
+| 2 | "Shift the LightGBM target instead of the features; it is equivalent and simpler." | **Rejected** | Shifting the target leaves the features at the origin row with access to the forecast month. The test in item 1 of the previous section would fail; the builder keeps every feature at or before the origin. |
+| 3 | "SARIMAX with seasonal_order=(1,0,1) is fine; the period is implied." | **Rejected** | It is not: statsmodels needs the period as the fourth element. Without it every fit raised and the whole method silently fell back to seasonal naive, which showed up as an MAE ratio of exactly 1.000 for SARIMA. Fixed to `(1, D, 1, 12)` and the fallback count is now visible in `note`. |
+| 4 | "Forecast the year-over-year change with LightGBM rather than the level." | **Rejected** | Tested on the development folds: the level with a series-mean feature gave a bias of +2.38 and a ratio of 1.008, while the change target made the bias worse and the ratio higher. The level is kept and the reasoning is in `lgb_fit_predict`'s docstring. |
+| 5 | "Report coverage from the same errors that built the intervals." | **Accepted, with a caveat** | That is what the backtest coverage is, and it is optimistic by construction. The holdout coverage (0.750) is the clean number and the README says which is which. |
+| 6 | "Pool the interval errors per series instead of globally." | **Rejected** | Three folds give three errors per series and horizon. A quantile from three points is noise. Pooling per method and horizon gives 90 errors per horizon and is documented as the justified level. |
+
+---
+
+## 12. Limitations
+
+1. **The data is synthetic.** It is built to be realistic, not to be real. Nothing here proves how NileMart's actual sales behave, and the generator's parameters are the reason some groups are easier than others.
+2. **Holt-Winters' intervals under-cover**: 72.1% on the backtest and 75.0% on the holdout against a claimed 80%. Treat the interval as roughly one month in four wrong.
+3. **The model under-forecasts**: bias −7.59 on the holdout. If the planner stocks to the point forecast she will run slightly short more often than long.
+4. **SARIMA is reported but not usable as a product**: its intervals are meaningless for five of six series, and its bias (−10.38) is worse than Holt-Winters'.
+5. **Five series have 18 months of history** and are forecast with a fallback rule. They are flagged, not dropped, but their forecasts carry no seasonal estimate.
+6. **The champion is one method for all 30 series.** Per-group champions were considered; the group table shows LightGBM beating Holt-Winters in G3 (0.580 against 1.000) but losing in G1, G2 and G5, so a single method is the simpler and safer rule at this sample size.
+7. **Six months is the whole horizon.** Errors grow with horizon and the intervals here are pooled across horizons only by being reported per step; a twelve-month forecast would need its own backtest.
+8. **No causal claims.** The data cannot say why a series moves, and the report makes none.
+
+---
+
+## 13. Reproducibility
+
+- Every random step uses `SEED = 42` from `src/config.py`; there is no shuffle anywhere.
+- Two consecutive `python -m src.run_all` runs produced **byte-identical** `backtest_metrics.csv` and `forecast_future.csv` (checked with `diff`).
+- `python -m pytest tests/ -q` passes 11 tests, including the leakage test, the fold checks and a hand-recalculated MAE and bias for one series and fold.
+- `requirements.txt` pins the exact versions used: numpy 2.2.6, pandas 2.3.3, scikit-learn 1.7.2, statsmodels 0.15.0, lightgbm 4.7.0, matplotlib 3.10.9, pytest 8.4.2.
