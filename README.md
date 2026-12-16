@@ -153,6 +153,16 @@ on 36 to 48 months of monthly history does not have enough rows to beat a
 seasonal smoothing model, and it says so honestly rather than being tuned until
 it looks better.
 
+### 6.0 The grouping behind those groups
+
+`src/cluster_series.py` clusters the 30 series on five scaled per-series features
+computed from the 54 development months only: mean level, coefficient of
+variation, share of zero months, seasonality strength and trend per month.
+
+- **k was chosen by silhouette** over k = 2 to 6: 0.547, 0.513, 0.538, 0.545, 0.547 for k = 2, 3, 4, 5, 6. The maximum is at k = 6.
+- **The choice is flat above k = 4**, and a parsimony rule ("smallest k within 0.01 of the best") would pick k = 2. k = 6 is used because it is the maximum, because the two sparse groups (G1, G5) have a different failure mode from the dense ones, and because it is stable: re-clustering 20 random 80% subsamples reproduces the labels with a mean **adjusted Rand index of 0.952**.
+- **The full table is in `outputs/cluster_selection.csv`**, the per-series labels in `outputs/series_groups.csv`, and the group profiles in `outputs/cluster_profiles.csv`. Anyone who prefers the k = 2 solution can see the silhouette values that support it in the same file.
+
 By group (Holt-Winters against seasonal naive):
 
 | Group | Series | Profile | HW MAE | HW bias | HW ratio |
