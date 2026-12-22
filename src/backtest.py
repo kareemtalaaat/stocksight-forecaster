@@ -1,11 +1,4 @@
-"""Backtest harness: three expanding folds, four methods, one set of rules.
-
-Every method is scored on exactly the same folds, the same series and the same
-six months. Nothing after a fold's origin is used to fit or to choose anything,
-and the final holdout (2023-07 to 2023-12) is never touched here.
-
-    python -m src.backtest
-"""
+"""Backtest harness: three expanding folds, four methods, one set of rules. Every method is scored on exactly the same folds, the same series and the same six months. Nothing after a fold's origin is used to fit or to choose anything, and the final holdout (2023-07 to 2023-12) is never touched here. python -m src.backtest"""
 
 from __future__ import annotations
 
@@ -32,9 +25,9 @@ METHODS = ["naive", "seasonal_naive", "holt_winters", "sarima", "lightgbm"]
 FALLBACK = "seasonal_naive"
 
 
-# --------------------------------------------------------------------------
-# folds
-# --------------------------------------------------------------------------
+                                                                            
+       
+                                                                            
 def make_folds(dev_columns: pd.Index) -> list[dict]:
     """Three expanding-window folds of six months inside the development window."""
     months = list(dev_columns)
@@ -65,9 +58,9 @@ def assert_no_holdout_overlap(folds: list[dict], dev_columns: pd.Index) -> None:
         assert f["test_end"] <= last_dev, "a fold must not reach into the holdout"
 
 
-# --------------------------------------------------------------------------
-# simple methods
-# --------------------------------------------------------------------------
+                                                                            
+                
+                                                                            
 def naive(history: np.ndarray, horizon: int = HORIZON) -> np.ndarray:
     observed = history[~np.isnan(history)]
     return np.repeat(observed[-1], horizon)
@@ -81,10 +74,7 @@ def seasonal_naive(history: np.ndarray, horizon: int = HORIZON, season: int = 12
 
 
 def holt_winters(history: np.ndarray, horizon: int = HORIZON) -> tuple[np.ndarray, str]:
-    """Holt-Winters with the additive or multiplicative season chosen by AIC.
-
-    Returns the forecast and the variant used, so the choice is auditable.
-    """
+    """Holt-Winters with the additive or multiplicative season chosen by AIC. Returns the forecast and the variant used, so the choice is auditable."""
     observed = history[~np.isnan(history)]
     if len(observed) < MIN_HISTORY_HW:
         return seasonal_naive(history, horizon), "fallback_seasonal_naive"
@@ -109,9 +99,9 @@ def holt_winters(history: np.ndarray, horizon: int = HORIZON) -> tuple[np.ndarra
     return np.asarray(fits[best].forecast(horizon), dtype=float), f"seasonal_{best}"
 
 
-# --------------------------------------------------------------------------
-# SARIMA
-# --------------------------------------------------------------------------
+                                                                            
+        
+                                                                            
 def _significant_orders(series: np.ndarray, max_order: int = 2) -> tuple[int, int]:
     n = len(series)
     nlags = min(12, n // 2 - 1)
@@ -199,17 +189,12 @@ def choose_sarima_series(wide_dev: pd.DataFrame, groups: pd.Series) -> list[str]
     return chosen[: max(N_SARIMA_SERIES, len(chosen))]
 
 
-# --------------------------------------------------------------------------
-# LightGBM
-# --------------------------------------------------------------------------
+                                                                            
+          
+                                                                            
 def lgb_fit_predict(train_wide: pd.DataFrame, groups: pd.Series, origin: int,
                     horizon: int = HORIZON) -> np.ndarray:
-    """Direct multi-horizon LightGBM: one small model per step, pooled across series.
-
-    The target is the level in units. Year-over-year change was tried and made
-    the bias worse on the development folds, so the level is used and the
-    series mean is a feature instead.
-    """
+    """Direct multi-horizon LightGBM: one small model per step, pooled across series. The target is the level in units. Year-over-year change was tried and made the bias worse on the development folds, so the level is used and the series mean is a feature instead."""
     max_origin = origin - horizon
     origins = [m for m in range(12, max_origin + 1)]
     table = build_supervised(train_wide, groups, origins, horizon)
@@ -234,9 +219,9 @@ def lgb_fit_predict(train_wide: pd.DataFrame, groups: pd.Series, origin: int,
     return forecasts
 
 
-# --------------------------------------------------------------------------
-# metrics and intervals
-# --------------------------------------------------------------------------
+                                                                            
+                       
+                                                                            
 def smape(actual: np.ndarray, forecast: np.ndarray) -> float:
     denom = np.abs(actual) + np.abs(forecast)
     ratio = np.where(denom == 0, 0.0, 2 * np.abs(forecast - actual) / np.where(denom == 0, 1, denom))
@@ -247,19 +232,14 @@ def score(actual: np.ndarray, forecast: np.ndarray) -> dict:
     return {
         "mae": float(np.mean(np.abs(forecast - actual))),
         "smape": smape(actual, forecast),
-        "bias": float(np.mean(forecast - actual)),  # positive means over-forecast
+        "bias": float(np.mean(forecast - actual)),                                
         "mape": float(np.mean(np.abs((forecast - actual) / actual)) * 100)
         if (actual > 0).all() else np.nan,
     }
 
 
 def relative_error_quantiles(errors: pd.DataFrame, level: float = INTERVAL_LEVEL) -> pd.DataFrame:
-    """Pooled relative errors per method and horizon step.
-
-    Three folds give only three errors per series and horizon, which is too few
-    to set a quantile. Errors are therefore divided by the series level at the
-    origin and pooled across all series and folds, per method and horizon.
-    """
+    """Pooled relative errors per method and horizon step. Three folds give only three errors per series and horizon, which is too few to set a quantile. Errors are therefore divided by the series level at the origin and pooled across all series and folds, per method and horizon."""
     alpha = (1 - level) / 2
     q = (
         errors.groupby(["method", "h"])["rel_error"]
@@ -272,9 +252,9 @@ def relative_error_quantiles(errors: pd.DataFrame, level: float = INTERVAL_LEVEL
     return q
 
 
-# --------------------------------------------------------------------------
-# the run
-# --------------------------------------------------------------------------
+                                                                            
+         
+                                                                            
 def run_backtest(wide_dev: pd.DataFrame, groups: pd.Series) -> tuple[pd.DataFrame, pd.DataFrame]:
     folds = make_folds(wide_dev.columns)
     assert_no_holdout_overlap(folds, wide_dev.columns)
@@ -294,10 +274,10 @@ def run_backtest(wide_dev: pd.DataFrame, groups: pd.Series) -> tuple[pd.DataFram
             history = values[: origin + 1]
             actual = values[test_idx]
             if np.isnan(actual).any():
-                continue  # the series was not trading in this window
+                continue                                             
             observed = history[~np.isnan(history)]
             if len(observed) == 0:
-                # the series had not launched at this origin: nothing to forecast from
+                                                                                      
                 skipped.append({"fold": f["fold"], "series": series,
                                 "reason": "no_history_at_origin",
                                 "origin": wide_dev.columns[origin]})

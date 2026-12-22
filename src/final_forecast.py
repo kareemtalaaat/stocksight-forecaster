@@ -1,12 +1,4 @@
-"""One-time holdout evaluation, then the six-month forecast for the planner.
-
-The champion method is chosen from the development backtest only, on the mean
-MAE ratio to seasonal naive across all 30 series. The holdout (2023-07 to
-2023-12) is then scored once, and only after that are the models refitted on all
-60 months to produce forecast_future.csv for 2024-01 to 2024-06.
-
-    python -m src.final_forecast
-"""
+"""One-time holdout evaluation, then the six-month forecast for the planner. The champion method is chosen from the development backtest only, on the mean MAE ratio to seasonal naive across all 30 series. The holdout (2023-07 to 2023-12) is then scored once, and only after that are the models refitted on all 60 months to produce forecast_future.csv for 2024-01 to 2024-06. python -m src.final_forecast"""
 
 from __future__ import annotations
 
@@ -22,7 +14,7 @@ from src.backtest import (HORIZON, holt_winters, interval_evaluation, naive,
 from src.build_monthly import build_monthly, load_daily, wide_matrix
 from src.config import (DEV_MONTHS, FIG_DIR, FUTURE_END, FUTURE_START, HOLDOUT_END,
                         HOLDOUT_START, INTERVAL_LEVEL, MIN_HISTORY_HW, OUT_DIR)
-from src.features import origin_features  # noqa: F401  (kept for parity with the backtest)
+from src.features import origin_features                                                   
 from src.backtest import lgb_fit_predict
 
 METHODS_WITH_ALL_SERIES = ["naive", "seasonal_naive", "holt_winters", "lightgbm"]
@@ -79,7 +71,7 @@ def main() -> None:
     assert str(holdout_columns[0].date()) == HOLDOUT_START
     assert str(holdout_columns[-1].date()) == HOLDOUT_END
 
-    # ---------------- one-time holdout evaluation ----------------
+                                                                   
     rows = []
     for series in wide.index:
         values = wide.loc[series].to_numpy(dtype=float)
@@ -131,7 +123,7 @@ def main() -> None:
     holdout_summary.to_csv(OUT_DIR / "holdout_summary.csv", index=False)
     print(holdout_summary.to_string(index=False))
 
-    # append the holdout interval rows to the interval evaluation file
+                                                                      
     intervals = pd.read_csv(OUT_DIR / "interval_evaluation.csv")
     intervals = intervals[intervals["window"] != "holdout"]
     champ_row = holdout_summary[holdout_summary["method"] == champion].iloc[0]
@@ -156,7 +148,7 @@ def main() -> None:
     )
     intervals.to_csv(OUT_DIR / "interval_evaluation.csv", index=False)
 
-    # ---------------- refit on all 60 months, forecast the future ----------------
+                                                                                   
     future_columns = pd.date_range(FUTURE_START, FUTURE_END, freq="MS")
     assert len(future_columns) == HORIZON
     future_rows = []
@@ -187,7 +179,7 @@ def main() -> None:
     print(f"\nforecast_future.csv rows {len(future)} for {future['series'].nunique()} series, "
           f"{future['month'].min():%Y-%m} to {future['month'].max():%Y-%m}")
 
-    # ---------------- fan chart for two series ----------------
+                                                                
     picks = ["S1-I1", "S5-I6"]
     fig, axes = plt.subplots(1, 2, figsize=(13, 5))
     for ax, series in zip(axes, picks):
@@ -209,7 +201,7 @@ def main() -> None:
     fig.savefig(FIG_DIR / "fan_chart.png", dpi=150)
     plt.close(fig)
 
-    # ---------------- the planner's numbers ----------------
+                                                             
     champ_mae = float(champ_row["mae"])
     sn_mae = float(holdout_summary.loc[holdout_summary["method"] == "seasonal_naive", "mae"].iloc[0])
     gain = 100 * (sn_mae - champ_mae) / sn_mae

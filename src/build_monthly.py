@@ -1,12 +1,4 @@
-"""Daily sales to a 30 series x 60 month table, with completeness checks.
-
-The aggregation is a sum per calendar month. Before the table is used, every
-series-month is checked against the number of days it should contain, and every
-month that is short is listed in outputs/completeness_report.csv. A series that
-had not launched yet is reported as "not trading", not as incomplete.
-
-    python -m src.build_monthly
-"""
+"""Daily sales to a 30 series x 60 month table, with completeness checks. The aggregation is a sum per calendar month. Before the table is used, every series-month is checked against the number of days it should contain, and every month that is short is listed in outputs/completeness_report.csv. A series that had not launched yet is reported as "not trading", not as incomplete. python -m src.build_monthly"""
 
 from __future__ import annotations
 

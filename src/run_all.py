@@ -1,10 +1,4 @@
-"""Run the whole StockSight pipeline in the documented order.
-
-    python -m src.run_all
-
-Every step is deterministic: the generator is seeded, no model shuffles, and the
-fold design is fixed in src/config.py.
-"""
+"""Run the whole StockSight pipeline in the documented order. python -m src.run_all Every step is deterministic: the generator is seeded, no model shuffles, and the fold design is fixed in src/config.py."""
 
 from __future__ import annotations
 

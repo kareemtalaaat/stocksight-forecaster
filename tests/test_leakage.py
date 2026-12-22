@@ -1,10 +1,4 @@
-"""Automated leakage test for the feature builder.
-
-The test changes the target from a chosen origin onward and fails if any
-feature of the origin row changes. It also runs against a deliberately leaky
-builder (a rolling mean without a shift) to prove the test can fail, and it
-checks that no feature row contains a value from after the origin.
-"""
+"""Automated leakage test for the feature builder. The test changes the target from a chosen origin onward and fails if any feature of the origin row changes. It also runs against a deliberately leaky builder (a rolling mean without a shift) to prove the test can fail, and it checks that no feature row contains a value from after the origin."""
 
 from __future__ import annotations
 
@@ -24,7 +18,7 @@ def make_series(n: int = 40, seed: int = 0) -> np.ndarray:
 def leaky_series_row(values: np.ndarray, origin: int, target: int) -> dict:
     """A deliberately leaky builder: the rolling mean is not shifted."""
     feats = series_row(values, origin, target)
-    window = values[max(0, origin - 1): target + 1]  # reaches past the origin
+    window = values[max(0, origin - 1): target + 1]                           
     feats["roll_mean_3"] = float(np.mean(window))
     return feats
 
@@ -34,7 +28,7 @@ def test_features_do_not_change_when_the_future_changes():
     origin = 24
     before = series_row(values, origin, origin + 3)
     tampered = values.copy()
-    tampered[origin + 1:] = 9999.0  # every month after the origin is destroyed
+    tampered[origin + 1:] = 9999.0                                             
     after = series_row(tampered, origin, origin + 3)
     for key in before:
         assert before[key] == after[key], f"feature {key} saw the future"

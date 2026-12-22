@@ -1,15 +1,4 @@
-"""Seeded generator for five years of daily store-item sales.
-
-One row is one store, one item, one day. The file is written to
-data/daily_sales.csv and is byte-identical on every run because every random
-draw comes from one generator seeded with SEED.
-
-The traps the brief asks for are all here: different volume levels across items
-and stores, a trend, weekly and yearly seasonality, count noise, one low-volume
-item with months of zero sales, and one item launched on 2022-07-01.
-
-    python -m src.generate_data
-"""
+"""Seeded generator for five years of daily store-item sales. One row is one store, one item, one day. The file is written to data/daily_sales.csv and is byte-identical on every run because every random draw comes from one generator seeded with SEED. The traps the brief asks for are all here: different volume levels across items and stores, a trend, weekly and yearly seasonality, count noise, one low-volume item with months of zero sales, and one item launched on 2022-07-01. python -m src.generate_data"""
 
 from __future__ import annotations
 
@@ -31,7 +20,7 @@ def build_daily() -> pd.DataFrame:
             launch = ITEM_LAUNCH.get(item)
             days = dates if launch is None else dates[dates >= pd.Timestamp(launch)]
             n = len(days)
-            t = np.arange(n) / 365.25  # years since the series started
+            t = np.arange(n) / 365.25                                  
             months = (days.year - days.year[0]) * 12 + (days.month - days.month[0])
             level = (
                 ITEM_BASE[item]

@@ -1,14 +1,4 @@
-"""Per-series lag, rolling and calendar features that only use the past.
-
-Every feature for a forecast origin m is computed from months <= m and nothing
-else. The target month is m + h, so the calendar features describe the month
-being forecast, which is known at the origin; no other value from m+1 onward is
-touched. Lags and rolling statistics are computed inside each series, never
-across the stacked table.
-
-`build_supervised` is the only place features are made, so the leakage test can
-attack one function instead of the whole pipeline.
-"""
+"""Per-series lag, rolling and calendar features that only use the past. Every feature for a forecast origin m is computed from months <= m and nothing else. The target month is m + h, so the calendar features describe the month being forecast, which is known at the origin; no other value from m+1 onward is touched. Lags and rolling statistics are computed inside each series, never across the stacked table. `build_supervised` is the only place features are made, so the leakage test can attack one function instead of the whole pipeline."""
 
 from __future__ import annotations
 
@@ -19,12 +9,7 @@ from src.config import HORIZON, LGB_LAGS
 
 
 def series_row(values: np.ndarray, origin: int, target: int) -> dict:
-    """Features for one series, one origin, one target month.
-
-    values: monthly units for this series, NaN before the first sale.
-    origin: index of the last month whose data may be used.
-    target: index of the month being forecast (origin < target).
-    """
+    """Features for one series, one origin, one target month. values: monthly units for this series, NaN before the first sale. origin: index of the last month whose data may be used. target: index of the month being forecast (origin < target)."""
     assert target > origin, "the target month must come after the origin"
     history = values[: origin + 1]
     observed = history[~np.isnan(history)]

@@ -1,12 +1,4 @@
-"""Group the 30 series with k-means on scaled per-series features.
-
-Only the 54 development months are used, never the final holdout. k is chosen
-by silhouette over 2..6, the choice is checked for stability by re-clustering
-20 subsamples and comparing labels with the adjusted Rand index, and every group
-gets a business-readable profile.
-
-    python -m src.cluster_series
-"""
+"""Group the 30 series with k-means on scaled per-series features. Only the 54 development months are used, never the final holdout. k is chosen by silhouette over 2..6, the choice is checked for stability by re-clustering 20 subsamples and comparing labels with the adjusted Rand index, and every group gets a business-readable profile. python -m src.cluster_series"""
 
 from __future__ import annotations
 
