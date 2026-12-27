@@ -115,6 +115,26 @@ def _significant_orders(series: np.ndarray, max_order: int = 2) -> tuple[int, in
     return p_hat, q
 
 
+def _interval_width(fit, horizon: int) -> float | None:
+    """The 80% interval width at the end of the horizon, rejected when it is not a sane number.
+
+    A seasonal model with an unenforced invertibility constraint can return a forecast variance that
+    grows without bound; the guard keeps such a model out of the comparison instead of letting one
+    series dominate the interval table.
+    """
+    try:
+        ci = np.asarray(fit.get_forecast(horizon).conf_int(alpha=1 - INTERVAL_LEVEL), dtype=float)
+    except Exception:
+        return None
+    if not np.isfinite(ci).all():
+        return None
+    level = float(np.nanmean(np.abs(fit.model.endog)))
+    width = float(np.max(ci[:, 1] - ci[:, 0]))
+    if level > 0 and width > 3.0 * level:
+        return None
+    return width
+
+
 def sarima_forecast(history: np.ndarray, horizon: int = HORIZON) -> dict:
     """ADF for d and D, ACF/PACF shortlist, AIC choice, then a forecast with an 80% interval."""
     observed = history[~np.isnan(history)]
@@ -140,10 +160,13 @@ def sarima_forecast(history: np.ndarray, horizon: int = HORIZON) -> dict:
                     observed,
                     order=order,
                     seasonal_order=seasonal_order,
-                    enforce_stationarity=False,
-                    enforce_invertibility=False,
+                    enforce_stationarity=True,
+                    enforce_invertibility=True,
                 ).fit(disp=False, maxiter=100)
             except Exception:
+                continue
+            width = _interval_width(fit, horizon)
+            if width is None:
                 continue
             if best is None or fit.aic < best[0]:
                 best = (fit.aic, fit, order, seasonal_order)
@@ -168,30 +191,52 @@ def sarima_forecast(history: np.ndarray, horizon: int = HORIZON) -> dict:
     }
 
 
-def choose_sarima_series(wide_dev: pd.DataFrame, groups: pd.Series) -> list[str]:
-    """One representative series per group, longest history first, at least six."""
+def choose_sarima_series(wide_dev: pd.DataFrame, groups: pd.Series,
+                         first_train_end) -> list[str]:
+    """One representative series per group, chosen so that all six are really fitted.
+
+    Two rules replace the old "longest history anywhere in the window" rule, which picked a series
+    whose history only became long after the first fold's origin: the series must have at least
+    MIN_HISTORY_SARIMA observations at the FIRST fold's origin, and a trial fit there must succeed.
+    A group with no such series is skipped, and the free slot is filled from the longest series that
+    do fit, so the reported SARIMA comparison always rests on six fitted models.
+    """
+    window = wide_dev.loc[:, :first_train_end]
+    history = window.notna().sum(axis=1)
     chosen: list[str] = []
-    history = wide_dev.notna().sum(axis=1)
+    skipped_groups: list[str] = []
     for group in sorted(groups.unique()):
-        members = groups[groups == group].index
-        members = [m for m in members if m in wide_dev.index]
+        members = [m for m in groups[groups == group].index if m in wide_dev.index]
         if not members:
+            skipped_groups.append(str(group))
             continue
-        long_enough = [m for m in members if history[m] >= MIN_HISTORY_SARIMA]
-        pick = max(long_enough or members, key=lambda s: history[s])
+        candidates = sorted([m for m in members if history[m] >= MIN_HISTORY_SARIMA],
+                            key=lambda s: -history[s])
+        pick = None
+        for candidate in candidates[:2]:
+            trial = sarima_forecast(window.loc[candidate].to_numpy(dtype=float))
+            if not trial["fallback"]:
+                pick = candidate
+                break
+        if pick is None:
+            skipped_groups.append(str(group))
+            continue
         chosen.append(pick)
+    if skipped_groups:
+        print(f"SARIMA: no fittable representative in group(s) {skipped_groups}; "
+              f"the slot is filled from the longest fittable series")
     if len(chosen) < N_SARIMA_SERIES:
         for series in history.sort_values(ascending=False).index:
-            if series not in chosen:
-                chosen.append(series)
             if len(chosen) >= N_SARIMA_SERIES:
                 break
-    return chosen[: max(N_SARIMA_SERIES, len(chosen))]
+            if series in chosen or history[series] < MIN_HISTORY_SARIMA:
+                continue
+            trial = sarima_forecast(window.loc[series].to_numpy(dtype=float))
+            if not trial["fallback"]:
+                chosen.append(series)
+    return chosen[:N_SARIMA_SERIES]
 
 
-                                                                            
-          
-                                                                            
 def lgb_fit_predict(train_wide: pd.DataFrame, groups: pd.Series, origin: int,
                     horizon: int = HORIZON) -> np.ndarray:
     """Direct multi-horizon LightGBM: one small model per step, pooled across series. The target is the level in units. Year-over-year change was tried and made the bias worse on the development folds, so the level is used and the series mean is a feature instead."""
@@ -239,26 +284,37 @@ def score(actual: np.ndarray, forecast: np.ndarray) -> dict:
 
 
 def relative_error_quantiles(errors: pd.DataFrame, level: float = INTERVAL_LEVEL) -> pd.DataFrame:
-    """Pooled relative errors per method and horizon step. Three folds give only three errors per series and horizon, which is too few to set a quantile. Errors are therefore divided by the series level at the origin and pooled across all series and folds, per method and horizon."""
+    """Pooled relative errors per method and horizon step, computed fold by fold from the other folds.
+
+    Three folds give only three errors per series and horizon, which is too few to set a quantile, so
+    errors are divided by the series level at the origin and pooled across series. For each fold the
+    quantiles come from the remaining folds only: the fold being scored contributes nothing to the
+    width it is scored against, so the coverage in the first fold is a fair test rather than a
+    self-fulfilling one.
+    """
     alpha = (1 - level) / 2
-    q = (
-        errors.groupby(["method", "h"])["rel_error"]
-        .quantile([alpha, 1 - alpha])
-        .unstack()
-        .rename(columns={alpha: "q_low", 1 - alpha: "q_high"})
-        .reset_index()
-    )
-    q["n_errors"] = errors.groupby(["method", "h"])["rel_error"].count().values
-    return q
+    parts = []
+    for fold in sorted(errors["fold"].unique()):
+        other = errors[errors["fold"] != fold]
+        if other.empty:
+            continue
+        q = (
+            other.groupby(["method", "h"])["rel_error"]
+            .quantile([alpha, 1 - alpha])
+            .unstack()
+            .rename(columns={alpha: "q_low", 1 - alpha: "q_high"})
+            .reset_index()
+        )
+        q["n_errors"] = other.groupby(["method", "h"])["rel_error"].count().values
+        q["fold"] = fold
+        parts.append(q)
+    return pd.concat(parts, ignore_index=True)
 
 
-                                                                            
-         
-                                                                            
 def run_backtest(wide_dev: pd.DataFrame, groups: pd.Series) -> tuple[pd.DataFrame, pd.DataFrame]:
     folds = make_folds(wide_dev.columns)
     assert_no_holdout_overlap(folds, wide_dev.columns)
-    sarima_series = choose_sarima_series(wide_dev, groups)
+    sarima_series = choose_sarima_series(wide_dev, groups, folds[0]["train_end"])
     print(f"SARIMA series ({len(sarima_series)}): {sarima_series}")
 
     records = []
@@ -318,7 +374,7 @@ def run_backtest(wide_dev: pd.DataFrame, groups: pd.Series) -> tuple[pd.DataFram
     preds["rel_error"] = (preds["forecast"] - preds["actual"]) / preds["level_at_origin"]
 
     quantiles = relative_error_quantiles(preds)
-    preds = preds.merge(quantiles, on=["method", "h"], how="left")
+    preds = preds.merge(quantiles, on=["method", "h", "fold"], how="left")
     empirical = preds["method"] != "sarima"
     preds.loc[empirical, "lower"] = (
         preds.loc[empirical, "forecast"]

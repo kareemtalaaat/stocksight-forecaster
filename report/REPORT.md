@@ -16,13 +16,16 @@ them as a rough guide and check them by hand.
 
 ## How much better than what you do today
 
+<!-- HOLDOUT_TABLE -->
 | Method | MAE (units per series-month) | vs your current method | Bias |
 | --- | --- | --- | --- |
-| **Holt-Winters (recommended)** | **17.51** | **33% better** | −7.59 (forecasts low) |
-| Copy last year's number (seasonal naive) | 26.27 | — | −18.30 |
-| LightGBM | 23.82 | 0.8% worse | +2.38 |
-| SARIMA | 24.70 | 2.8% worse | −10.38 |
-| Copy last month (naive) | 55.12 | 85% worse | −18.76 |
+| **Holt-Winters (recommended)** | **17.51** | **33% better** | -7.59 (forecasts low) |
+| Copy last year's number (seasonal naive) | 26.27 | — | -18.30 |
+
+Both rows are the one-time holdout (2023-07 to 2023-12). The five-method comparison on the
+development folds, including LightGBM, SARIMA and the naive benchmark, is the backtest table
+in `README.md`; it is a different window and the two are never mixed here.
+<!-- /HOLDOUT_TABLE -->
 
 The recommended method was chosen on three historical test windows
 (2022-01 to 2023-06) and then checked once on a period it had never seen,

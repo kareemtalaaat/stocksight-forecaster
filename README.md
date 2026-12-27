@@ -138,13 +138,15 @@ is checked too.
 All five methods see the same folds, the same series and the same six months.
 Means over all folds and series:
 
+<!-- BACKTEST_TABLE -->
 | Method | Series scored | MAE | sMAPE | Bias | MAE ratio to seasonal naive | Best fold | Worst fold |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| **Holt-Winters** | 30 | **18.00** | 18.80 | −5.55 | **0.661** | 0.638 | 0.685 |
-| LightGBM | 30 | 23.82 | 25.44 | +2.38 | 1.008 | 0.932 | 1.071 |
-| SARIMA | 6 | 24.70 | 45.78 | −10.38 | 1.028 | 0.700 | 1.491 |
-| Seasonal naive | 30 | 31.40 | 27.82 | −18.42 | 1.000 | 1.000 | 1.000 |
-| Naive | 30 | 55.12 | 31.71 | −18.76 | 1.848 | 1.737 | 2.012 |
+| **Holt-Winters** | 30 | 18.00 | 18.80 | -5.55 | **0.661** | 0.638 | 0.685 |
+| LightGBM | 30 | 23.82 | 25.44 | 2.38 | 1.008 | 0.932 | 1.071 |
+| SARIMA | 6 | 22.05 | 16.40 | -1.18 | 0.715 | 0.556 | 0.886 |
+| Seasonal naive | 30 | 31.40 | 27.82 | -18.42 | 1.000 | 1.000 | 1.000 |
+| Naive | 30 | 55.12 | 31.71 | -18.76 | 1.848 | 1.737 | 2.012 |
+<!-- /BACKTEST_TABLE -->
 
 Holt-Winters wins on every fold, with a ratio between 0.638 and 0.685, so the
 result is not one lucky window. LightGBM loses to the planner's copy-paste
@@ -152,6 +154,24 @@ method overall (1.008) and only wins in fold 3 (0.932); a gradient-boosted model
 on 36 to 48 months of monthly history does not have enough rows to beat a
 seasonal smoothing model, and it says so honestly rather than being tuned until
 it looks better.
+
+The MAE column and the ratio column disagree for LightGBM on purpose, and the
+disagreement is worth reading: its MAE (23.82) is well below seasonal naive's
+(31.40), while its ratio (1.008) is above one. MAE pools absolute errors and is
+dominated by the high-volume series, where LightGBM does well; the ratio averages
+per-series ratios, so each series counts once, and a handful of series that sell
+about one unit a month drag the mean above one (the median ratio is 0.812, and
+51 of the 80 series-fold rows beat seasonal naive). The champion rule uses the
+ratio because the planner's question is per series, and the median is reported
+so the mean's sensitivity to the tiny series is visible rather than hidden.
+
+SARIMA is the one row that is not comparable series for series: it is fitted on
+six representative series, not thirty, so its MAE is the mean over those six.
+Its ratio of 0.715 is better than LightGBM's and worse than Holt-Winters', and
+it is excluded from the champion choice for that coverage reason, not because it
+did badly. Two groups (G3 and G5) have no series with enough history at the
+first fold's origin to fit at all; those slots are filled from the longest
+series that do fit, and the run prints which groups were skipped.
 
 ### 6.0 The grouping behind those groups
 
@@ -195,20 +215,30 @@ multiplicative for 246 of 480 series-folds, additive for 204, fallback for 30.
 
 ## 7. Prediction intervals
 
-Empirical 80% intervals for every method except SARIMA: three folds give only
-three errors per series and horizon, which is far too few to set a quantile, so
-errors are divided by the series level at the origin and pooled across all
-series and folds per method and horizon (30 series x 3 folds = 90 errors per
-horizon), then scaled back by each series' level.
+The four empirical methods get their 80% intervals from relative errors, because
+three folds give only three errors per series and horizon, which is far too few
+to set a quantile: errors are divided by the series level at the origin and
+pooled across series per method and horizon, then scaled back by each series'
+level. The pooling is **leave-one-fold-out**: the quantiles used to score fold 1
+come from folds 2 and 3 only, so a fold's own errors never set the width it is
+judged against, and the first fold's coverage is a fair test rather than a
+self-fulfilling one.
 
+SARIMA keeps model-based intervals, and a candidate model is rejected at
+selection when its 80% interval at the end of the horizon is wider than three
+times the series level or not finite. That guard is what removed the exploding
+bounds described in the previous version of this file.
+
+<!-- INTERVAL_TABLE -->
 | Method | Window | n | Coverage | Mean width (units) | Mean width as share of level |
 | --- | --- | --- | --- | --- | --- |
-| Holt-Winters | backtest | 480 | 0.721 | 119.8 | 0.374 |
-| LightGBM | backtest | 480 | 0.794 | 186.1 | 0.511 |
-| Naive | backtest | 480 | 0.760 | 247.1 | 0.760 |
-| Seasonal naive | backtest | 480 | 0.535 | 147.6 | 0.447 |
-| SARIMA | backtest | 90 | 0.767 | see below | — |
+| SARIMA | backtest | 108 | 0.731 | 67.3 | 0.425 |
+| Holt-Winters | backtest | 480 | 0.715 | 120.3 | 0.376 |
+| Seasonal naive | backtest | 480 | 0.560 | 162.0 | 0.489 |
+| LightGBM | backtest | 480 | 0.781 | 199.1 | 0.567 |
+| Naive | backtest | 480 | 0.777 | 221.9 | 0.685 |
 | **Holt-Winters** | **holdout** | 180 | **0.750** | **125.1** | 0.374 |
+<!-- /INTERVAL_TABLE -->
 
 Two findings worth stating plainly.
 
@@ -218,13 +248,14 @@ its own optimism only if you read this table. The fix would be to widen the
 quantiles or to model the errors per horizon more carefully; the interval as
 shipped will be wrong about one month in four rather than one in five.
 
-**SARIMA's model-based intervals are unusable.** For one of the six series
-(S1-I3) the mean width is 75 units, which is sensible. For the other five it
-runs from 28,107 to 1.53 billion units, because the fitted models are not
-invertible: the worst row has an actual of 525 units and an upper bound of
-1,529,727,252. Its 76.7% coverage looks close to nominal only because the
-intervals are enormous. SARIMA is reported as required, and it is not the
-champion; no planner should be given those bounds.
+**SARIMA's intervals are now usable, and the earlier version's were not.** The
+old fits left the stationarity and invertibility constraints off, and five of
+six models returned forecast variances that grew without bound; the worst row
+had an upper bound of 1.53 billion units against an actual of 525. With both
+constraints enforced and the width guard above, the same method now reports a
+mean width of 67.3 units and 73.1% coverage over 108 scored months. The guard
+is a floor, not a fix for everything: it rejects a model rather than repairing
+it, and a rejected model costs a series its SARIMA forecast.
 
 ---
 
@@ -301,7 +332,7 @@ was checked against the same folds or the same numbers, and the check decided.
 1. **The data is synthetic.** It is built to be realistic, not to be real. Nothing here proves how NileMart's actual sales behave, and the generator's parameters are the reason some groups are easier than others.
 2. **Holt-Winters' intervals under-cover**: 72.1% on the backtest and 75.0% on the holdout against a claimed 80%. Treat the interval as roughly one month in four wrong.
 3. **The model under-forecasts**: bias −7.59 on the holdout. If the planner stocks to the point forecast she will run slightly short more often than long.
-4. **SARIMA is reported but not usable as a product**: its intervals are meaningless for five of six series, and its bias (−10.38) is worse than Holt-Winters'.
+4. **SARIMA is reported on six series, not thirty**: its bias (−1.18) and ratio (0.715) are respectable after the stationarity fix, but a method that covers a fifth of the catalogue cannot be the champion, and its intervals are the only model-based ones in the table.
 5. **Five series have 18 months of history** and are forecast with a fallback rule. They are flagged, not dropped, but their forecasts carry no seasonal estimate.
 6. **The champion is one method for all 30 series.** Per-group champions were considered; the group table shows LightGBM beating Holt-Winters in G3 (0.580 against 1.000) but losing in G1, G2 and G5, so a single method is the simpler and safer rule at this sample size.
 7. **Six months is the whole horizon.** Errors grow with horizon and the intervals here are pooled across horizons only by being reported per step; a twelve-month forecast would need its own backtest.
