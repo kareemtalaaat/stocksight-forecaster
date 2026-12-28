@@ -35,6 +35,9 @@ HOLDOUT_END = "2023-12-01"
 FUTURE_START = "2024-01-01"
 FUTURE_END = "2024-06-01"
 INTERVAL_LEVEL = 0.80
+# Series whose mean level is below this many units a month are pooled in absolute units, not relative
+# ones: a relative error at a level of two units is granularity, not uncertainty.
+TINY_LEVEL = 20.0
 MIN_HISTORY_HW = 24                                                               
 MIN_HISTORY_SARIMA = 30                                                
 N_SARIMA_SERIES = 6                                                   

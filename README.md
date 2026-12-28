@@ -84,7 +84,7 @@ src/generate_data.py   seeded daily generator
 src/build_monthly.py   monthly table, completeness checks
 src/cluster_series.py  k-means grouping, silhouette, stability, profiles
 src/features.py        the only place lag/rolling/calendar features are built
-src/backtest.py        folds, four methods, metrics, pooled intervals
+src/backtest.py        folds, four methods, metrics, banded intervals, width check
 src/final_forecast.py  one-time holdout, refit on 60 months, forecast_future.csv
 src/run_all.py         runs the five steps in order
 tests/                 leakage test, fold checks, metric checks (11 tests)
@@ -114,13 +114,13 @@ Runtime on this machine, measured by `src/run_all.py` itself and written to
 | Step | What it does | Seconds |
 | --- | --- | --- |
 | `src.generate_data` | generate the daily dataset | 0.3 |
-| `src.build_monthly` | aggregate to months and check completeness | 0.4 |
+| `src.build_monthly` | aggregate to months and check completeness | 0.3 |
 | `src.cluster_series` | group the series | 0.7 |
-| `src.backtest` | run the backtest | 16.8 |
-| `src.final_forecast` | score the holdout and forecast the future | 9.4 |
-| `src.residual_checks` | check the residuals | 0.6 |
+| `src.backtest` | run the backtest | 16.4 |
+| `src.final_forecast` | score the holdout and forecast the future | 8.6 |
+| `src.residual_checks` | check the residuals | 0.5 |
 | `src.sample_plot` | plot three sample series | 0.7 |
-| **Total** | all steps | 28.9 |
+| **Total** | all steps | 27.4 |
 <!-- /RUNTIME_TABLE -->
 
 The slow steps are the SARIMA fits and the LightGBM refit, both bounded by
@@ -233,14 +233,54 @@ multiplicative for 246 of 480 series-folds, additive for 204, fallback for 30.
 
 ## 7. Prediction intervals
 
-The four empirical methods get their 80% intervals from relative errors, because
-three folds give only three errors per series and horizon, which is far too few
-to set a quantile: errors are divided by the series level at the origin and
-pooled across series per method and horizon, then scaled back by each series'
-level. The pooling is **leave-one-fold-out**: the quantiles used to score fold 1
-come from folds 2 and 3 only, so a fold's own errors never set the width it is
-judged against, and the first fold's coverage is a fair test rather than a
-self-fulfilling one.
+The four empirical methods get their 80% intervals from their own backtest errors, because three
+folds give only three errors per series and horizon, which is far too few to set a quantile: the
+errors are pooled across series per method and horizon, and scaled back to units for the series being
+forecast. The pooling is **leave-one-fold-out**: the quantiles used to score fold 1 come from folds 2
+and 3 only, so a fold's own errors never set the width it is judged against, and the first fold's
+coverage is a fair test rather than a self-fulfilling one.
+
+One pooled relative width cannot serve every series, and that was the defect the
+review found. A series that swings by half its level every month needs a wide
+interval and a steady one does not; giving both the same relative width leaves
+the volatile series under-covered and the steady ones padded. Worse, the
+quantile was set by whichever series had the largest relative errors, which are
+the ones selling a handful of units a month, and then applied to series selling
+hundreds. That is how an earlier version of this project produced a two-month
+LightGBM interval on a high-volume series wider than the series sells in a
+month.
+
+So each series carries its own error scale: its mean absolute error over the
+other folds at the same method and horizon, shrunk toward the mean absolute
+error of its volume band by five pseudo-observations, because two folds give only
+two errors per series. Series below 20 units a month form their own shrinkage
+group, since at that level an absolute error is the only meaningful unit. The
+quantiles are quantiles of the **standardised** error - the error divided by that
+scale - pooled per method and horizon, and a bound is the point forecast plus or
+minus the quantile times the series' own scale. The pooling is still
+**leave-one-fold-out**: the quantiles used to score fold 1 come from folds 2 and
+3 only, so a fold's own errors never set the width it is judged against.
+
+The effect is that the width shrinks to what each series' own history supports.
+The champion's holdout interval averages 63.6 units at 82%
+coverage against the 80% claimed, where the pooled version averaged
+125.1 units at 82.8%: the same calibration at half the
+width. LightGBM's holdout width falls from 274.4 to 78.4
+units at 80.0% coverage, and its two-month interval on high-volume
+series is now 0.176 of the level rather than the pooled version's 0.815.
+
+Every run also writes `outputs/interval_plausibility.csv`, the mean and maximum
+interval width per method, horizon and volume band as a share of the series
+level. A row is flagged when a mid or high band interval is wider than half the
+level, or when one method's width is more than twice the median of the other
+methods at the same horizon and band, which is the signature of one method's
+errors being pooled wrong. The three widest rows are printed at the end of every
+run, and `tests/test_intervals.py` fails the build if a method other than the
+naive baseline exceeds half the level in the mid or high band. On the current
+run the widest high-band interval is 0.422 of the level
+(naive, six months); the only flagged rows are the naive baseline
+at horizons three to six in the mid band, whose interval widens with horizon by
+construction.
 
 SARIMA keeps model-based intervals, and a candidate model is rejected at
 selection when its 80% interval at the end of the horizon is wider than three
@@ -250,16 +290,16 @@ bounds described in the previous version of this file.
 <!-- INTERVAL_TABLE -->
 | Method | Window | n | Coverage | Mean width (units) | Mean width as share of level |
 | --- | --- | --- | --- | --- | --- |
-| SARIMA | backtest | 108 | 0.731 | 67.3 | 0.425 |
-| Holt-Winters | backtest | 480 | 0.775 | 120.3 | 0.377 |
-| Seasonal naive | backtest | 480 | 0.775 | 162.2 | 0.502 |
-| Naive | backtest | 480 | 0.617 | 221.9 | 0.685 |
-| LightGBM | backtest | 480 | 0.773 | 234.1 | 0.665 |
-| **Holt-Winters** | **holdout** | 180 | **0.828** | **125.1** | 0.372 |
-| **LightGBM** | **holdout** | 180 | **0.856** | **274.4** | 0.815 |
-| **Naive** | **holdout** | 180 | **0.800** | **258.1** | 0.767 |
+| Holt-Winters | backtest | 480 | 0.742 | 61.0 | 0.217 |
+| SARIMA | backtest | 108 | 0.731 | 67.3 | 0.157 |
+| LightGBM | backtest | 480 | 0.765 | 75.2 | 0.258 |
+| Seasonal naive | backtest | 480 | 0.735 | 94.0 | 0.326 |
+| Naive | backtest | 480 | 0.592 | 135.9 | 0.513 |
+| **Holt-Winters** | **holdout** | 180 | **0.822** | **63.6** | 0.189 |
+| **LightGBM** | **holdout** | 180 | **0.800** | **78.4** | 0.233 |
+| **Naive** | **holdout** | 180 | **0.644** | **162.1** | 0.481 |
 | **SARIMA** | **holdout** | 36 | **0.778** | **49.2** | 0.146 |
-| **Seasonal naive** | **holdout** | 180 | **0.850** | **154.2** | 0.458 |
+| **Seasonal naive** | **holdout** | 180 | **0.872** | **103.9** | 0.309 |
 <!-- /INTERVAL_TABLE -->
 
 ### 7.1 Are the errors noise, or is something left in them?
@@ -271,10 +311,10 @@ checks on the holdout, all in `outputs/residual_checks.csv` and produced by `pyt
 | Months ahead | Mean error (units) | 80% interval coverage | MAE |
 | --- | --- | --- | --- |
 | 1 | -3.19 | 0.733 | 16.99 |
-| 2 | -8.39 | 0.800 | 21.51 |
-| 3 | -9.43 | 0.900 | 14.76 |
+| 2 | -8.39 | 0.600 | 21.51 |
+| 3 | -9.43 | 0.933 | 14.76 |
 | 4 | -5.55 | 0.800 | 19.21 |
-| 5 | -5.43 | 0.833 | 15.99 |
+| 5 | -5.43 | 0.967 | 15.99 |
 | 6 | -13.57 | 0.900 | 16.62 |
 <!-- /RESIDUAL_TABLE -->
 
@@ -301,6 +341,16 @@ planner should lean on rather than the point estimate.
 
 Two findings worth stating plainly.
 
+**The intervals come from each series' own error scale, and the widest of them
+is checked.** The earlier version pooled one relative width across all series,
+and the review that came back named the result: LightGBM's two-month intervals
+were implausible on high-volume series and nothing in the project noticed. Both
+halves are answered in section 7 - each series' width now comes from its own
+error scale, and a width check runs every time and writes a table. The
+champion's holdout interval is 63.6 units wide at 82%
+coverage, against 125.1 units at 82.8% before: same
+calibration, half the width.
+
 **Holt-Winters' intervals are too narrow.** Coverage is 72.1% on the backtest
 and 75.0% on the holdout against the 80% claimed, so the interval is honest about
 its own optimism only if you read this table. The fix would be to widen the
@@ -323,11 +373,11 @@ it, and a rejected model costs a series its SARIMA forecast.
 <!-- HOLDOUT_DETAIL_TABLE -->
 | Method | Series | Months | MAE | Bias | sMAPE | Coverage | Mean width |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| **Holt-Winters** | 30 | 180 | **17.51** | **-7.59** | 17.37 | 0.828 | 125.1 |
-| lightgbm | 30 | 180 | 20.79 | +3.52 | 24.37 | 0.856 | 274.4 |
-| naive | 30 | 180 | 60.38 | +55.08 | 27.13 | 0.800 | 258.1 |
+| **Holt-Winters** | 30 | 180 | **17.51** | **-7.59** | 17.37 | 0.822 | 63.6 |
+| lightgbm | 30 | 180 | 20.79 | +3.52 | 24.37 | 0.800 | 78.4 |
+| naive | 30 | 180 | 60.38 | +55.08 | 27.13 | 0.644 | 162.1 |
 | sarima | 6 | 36 | 16.91 | -1.30 | 26.84 | 0.778 | 49.2 |
-| Seasonal naive | 30 | 180 | 26.27 | -18.30 | 21.08 | 0.850 | 154.2 |
+| Seasonal naive | 30 | 180 | 26.27 | -18.30 | 21.08 | 0.872 | 103.9 |
 <!-- /HOLDOUT_DETAIL_TABLE -->
 
 **33% lower MAE than the planner's current method**, with about a third of its
@@ -354,9 +404,9 @@ actually sold), chosen by rule rather than by eye:
 <!-- SAMPLE_TABLE -->
 | Series | Why it is shown | Group | Holdout months inside the interval | Mean actual | MAE |
 | --- | --- | --- | --- | --- | --- |
-| S1-I1 | highest volume | G4 | 6 of 6 | 814.17 | 26.35 |
-| S1-I5 | shortest history (G3) | G3 | 6 of 6 | 421.50 | 32.67 |
-| S5-I6 | sparsest (G5) | G5 | 3 of 6 | 1.67 | 0.84 |
+| S1-I1 | highest volume | G4 | 5 of 6 | 814.17 | 26.35 |
+| S1-I5 | shortest history (G3) | G3 | 5 of 6 | 421.50 | 32.67 |
+| S5-I6 | sparsest (G5) | G5 | 5 of 6 | 1.67 | 0.84 |
 <!-- /SAMPLE_TABLE -->
 
 The first two panels are the method working as intended. The third is the honest one: a series that

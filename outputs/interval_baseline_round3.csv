@@ -1,0 +1,4 @@
+method,window,n,coverage,mean_width,mean_width_rel,interval_level,source
+holt_winters,holdout,180,0.828,125.1,0.372,0.80,round-3 submission interval_evaluation.csv
+lightgbm,holdout,180,0.856,274.4,0.815,0.80,round-3 submission interval_evaluation.csv
+seasonal_naive,holdout,180,0.850,154.2,0.458,0.80,round-3 submission interval_evaluation.csv

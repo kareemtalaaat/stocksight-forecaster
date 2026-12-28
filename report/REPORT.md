@@ -34,14 +34,14 @@ the same 180 series-months, scored the same way.
 
 Your current method copies last year's number. On that holdout it was 18.3 units
 too low per series-month on average. Holt-Winters was 7.6 units too low. Both
-run short; the recommended one runs short by about a third as much.
+run short; the recommended one runs short by less than half as much.
 
 ## How wide the range is
 
 The forecast comes with an 80% range. On the holdout that range contained the
-actual value **83% of the time**, so it is close to the 80% it claims.
-Its average width is 125.1 units, about 37% of the forecast level. Copying
-last year's number gets a wider range (154.2 units) that covers 85% of months,
+actual value **82% of the time**, so it is close to the 80% it claims.
+Its average width is 63.6 units, about 19% of the forecast level. Copying
+last year's number gets a wider range (103.9 units) that covers 87% of months,
 so the recommended method is both more accurate and tighter.
 
 Three series are shown end to end in `outputs/figures/sample_series.png`: the
@@ -51,9 +51,9 @@ range drawn around the forecast and the actual months marked:
 <!-- SAMPLE_TABLE -->
 | Series | Why it is shown | Group | Holdout months inside the interval | Mean actual | MAE |
 | --- | --- | --- | --- | --- | --- |
-| S1-I1 | highest volume | G4 | 6 of 6 | 814.17 | 26.35 |
-| S1-I5 | shortest history (G3) | G3 | 6 of 6 | 421.50 | 32.67 |
-| S5-I6 | sparsest (G5) | G5 | 3 of 6 | 1.67 | 0.84 |
+| S1-I1 | highest volume | G4 | 5 of 6 | 814.17 | 26.35 |
+| S1-I5 | shortest history (G3) | G3 | 5 of 6 | 421.50 | 32.67 |
+| S5-I6 | sparsest (G5) | G5 | 5 of 6 | 1.67 | 0.84 |
 <!-- /SAMPLE_TABLE -->
 
 The sparsest series is the one to watch: 3 of 6 of its holdout months fell inside the

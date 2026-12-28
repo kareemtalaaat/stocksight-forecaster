@@ -9,11 +9,12 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-from src.backtest import (HORIZON, choose_sarima_series, holt_winters, interval_evaluation,
-                          naive, sarima_forecast, seasonal_naive, smape)
+from src.backtest import (HORIZON, choose_sarima_series, final_scales, holt_winters,
+                          interval_evaluation, naive, sarima_forecast, seasonal_naive, smape,
+                          volume_bands)
 from src.build_monthly import build_monthly, load_daily, wide_matrix
 from src.config import (DEV_MONTHS, FIG_DIR, FUTURE_END, FUTURE_START, HOLDOUT_END,
-                        HOLDOUT_START, INTERVAL_LEVEL, MIN_HISTORY_HW, OUT_DIR)
+                        HOLDOUT_START, INTERVAL_LEVEL, MIN_HISTORY_HW, OUT_DIR, TINY_LEVEL)
 from src.features import origin_features                                                   
 from src.backtest import lgb_fit_predict
 
@@ -44,14 +45,30 @@ def forecast_with(method: str, history: np.ndarray, wide: pd.DataFrame,
 
 
 def interval_quantiles(preds: pd.DataFrame, method: str) -> pd.DataFrame:
+    """Quantiles of the standardised error per horizon step, matching the pooling the backtest uses."""
     alpha = (1 - INTERVAL_LEVEL) / 2
     sub = preds[preds["method"] == method]
     return (
-        sub.groupby("h")["rel_error"]
+        sub.groupby(["h"])["standardised_error"]
         .quantile([alpha, 1 - alpha])
         .unstack()
         .rename(columns={alpha: "q_low", 1 - alpha: "q_high"})
     )
+
+
+def scale_lookup(preds: pd.DataFrame) -> dict[tuple[str, int, str], float]:
+    """(method, h, series) -> scale, from every backtest fold, shrunk toward the volume band."""
+    table = final_scales(preds)
+    return {(m, int(h), s): float(v) for m, h, s, v in
+            zip(table["method"], table["h"], table["series"], table["scale"])}
+
+
+def band_scale_lookup(preds: pd.DataFrame) -> dict[tuple[str, int, str], float]:
+    """(method, h, volume band) -> scale, the fallback for a series the backtest never scored."""
+    sub = preds.copy()
+    sub["abs_error"] = (sub["forecast"] - sub["actual"]).abs()
+    table = sub.groupby(["method", "h", "volume_band"])["abs_error"].mean()
+    return {(m, int(h), b): float(v) for (m, h, b), v in table.items()}
 
 
 def main() -> None:
@@ -67,11 +84,21 @@ def main() -> None:
     # One set of empirical error quantiles per method, so every method carries its own interval on
     # both windows and the holdout comparison is like for like rather than champion-only. SARIMA keeps
     # its model-based interval, as it does on the backtest.
+    # The same bands the backtest used: terciles of each series' mean level in the development window.
+    bands = volume_bands(wide, DEV_MONTHS)
+    dev_level = wide.iloc[:, :DEV_MONTHS].mean(axis=1)
+    scale_bands = pd.Series(np.where(dev_level < TINY_LEVEL, "tiny", bands), index=bands.index)
+    preds["scale_band"] = preds["series"].map(scale_bands)
     holdout_methods = [m for m in METHODS_WITH_ALL_SERIES]
     quantiles = {
         m: interval_quantiles(preds, m) for m in holdout_methods if (preds["method"] == m).any()
     }
     quant = quantiles[champion]
+    scales = scale_lookup(preds)
+    band_scales = band_scale_lookup(preds)
+
+    def scale_for(method: str, h: int, series: str, band: str) -> float:
+        return scales.get((method, h, series)) or band_scales[(method, h, band)]
     # LightGBM is fitted once at the last development origin and scored on the holdout for all series.
     # The full matrix is passed because the supervised builder needs the target months to exist; the
     # training rows are filtered to targets at or before the origin, so no holdout actual is learned.
@@ -99,6 +126,7 @@ def main() -> None:
         level = max(float(np.mean(observed[-12:])), 1.0)
         limited = len(observed) < MIN_HISTORY_HW
         row_index = list(wide.index).index(series)
+        band = bands[series]
         for method in holdout_methods + (["sarima"] if series in sarima_series else []):
             if method == "lightgbm":
                 point = lgb_holdout[row_index]
@@ -118,13 +146,14 @@ def main() -> None:
                 elif q is not None:
                     # rel_error is forecast - actual, so solving for the actual puts the high error
                     # quantile on the lower bound and the low quantile on the upper bound.
-                    low = point[h] - q.loc[h + 1, "q_high"] * level
-                    high = point[h] - q.loc[h + 1, "q_low"] * level
+                    scale = scale_for(method, h + 1, series, band)
+                    low = point[h] - q.loc[h + 1, "q_high"] * scale
+                    high = point[h] - q.loc[h + 1, "q_low"] * scale
                 rows.append(
                     {
                         "method": method, "series": series,
                         "group": groups.get(series, "unknown"),
-                        "month": holdout_columns[h], "h": h + 1,
+                        "month": holdout_columns[h], "h": h + 1, "volume_band": band,
                         "actual": actual[h], "forecast": point[h],
                         "lower": low, "upper": high,
                         "abs_error": abs(point[h] - actual[h]),
@@ -199,8 +228,10 @@ def main() -> None:
                     "group": groups.get(series, "unknown"),
                     "month": future_columns[h], "h": h + 1,
                     "forecast": float(point[h]),
-                    "lower": float(max(0.0, point[h] - quant.loc[h + 1, "q_high"] * level)),
-                    "upper": float(point[h] - quant.loc[h + 1, "q_low"] * level),
+                    "lower": float(max(0.0, point[h] - quant.loc[h + 1, "q_high"] * scale_for(
+                        champion, h + 1, series, bands[series]))),
+                    "upper": float(point[h] - quant.loc[h + 1, "q_low"] * scale_for(
+                        champion, h + 1, series, bands[series])),
                     "method": champion,
                     "limited_history": limited,
                     "method_note": variant,

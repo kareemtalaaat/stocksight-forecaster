@@ -222,6 +222,14 @@ def tokens() -> dict[str, str]:
     stability = pd.read_csv(OUT / "cluster_stability.csv").iloc[0]
     selection = pd.read_csv(OUT / "cluster_selection.csv")
     sample = pd.read_csv(OUT / "sample_series.csv")
+    plaus = pd.read_csv(OUT / "interval_plausibility.csv")
+    before = pd.read_csv(OUT / "interval_baseline_round3.csv")
+    lgb_hold = intervals[(intervals["window"] == "holdout") & (intervals["method"] == "lightgbm")].iloc[0]
+    hw_before = before[(before["method"] == "holt_winters")].iloc[0]
+    lgb_before = before[(before["method"] == "lightgbm")].iloc[0]
+    high = plaus[plaus["volume_band"] == "high"]
+    lgb_h2_high = plaus[(plaus["method"] == "lightgbm") & (plaus["h"] == 2)
+                        & (plaus["volume_band"] == "high")].iloc[0]
     runtime = pd.read_csv(OUT / "runtime.csv")
     others = hold[(hold["method"] != "holt_winters") & (hold["n_series"] >= 30)]
     best_other = others.sort_values("mae").iloc[0]
@@ -272,6 +280,16 @@ def tokens() -> dict[str, str]:
         "chosen_k": f"{int(stability['chosen_k'])}",
         "silhouettes": ", ".join(f"{v:.3f}" for v in selection["silhouette"]),
         "k_range": f"{int(selection['k'].min())} to {int(selection['k'].max())}",
+        "width_hw_before": fmt(hw_before["mean_width"], 1),
+        "cov_hw_before_pct": f"{100 * hw_before['coverage']:.1f}%",
+        "width_lgb_before": fmt(lgb_before["mean_width"], 1),
+        "cov_lgb_before_pct": f"{100 * lgb_before['coverage']:.1f}%",
+        "share_lgb_before": f"{lgb_before['mean_width_rel']:.3f}",
+        "width_lgb_holdout": fmt(lgb_hold["mean_width"], 1),
+        "cov_lgb_holdout_pct": f"{100 * lgb_hold['coverage']:.1f}%",
+        "high_band_max": f"{high['mean_width_rel'].max():.3f}",
+        "high_band_max_method": str(high.loc[high['mean_width_rel'].idxmax(), 'method']).replace('_', '-'),
+        "lgb_h2_high": f"{lgb_h2_high['mean_width_rel']:.3f}",
         "sample_low_inside": f"{int(sample['holdout_months_inside_interval'].min())} of {int(sample['holdout_months'].max())}",
     }
 

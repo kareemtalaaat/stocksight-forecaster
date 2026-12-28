@@ -13,7 +13,7 @@ from statsmodels.tsa.statespace.sarimax import SARIMAX
 from statsmodels.tsa.stattools import acf, adfuller, pacf
 
 from src.build_monthly import build_monthly, load_daily, wide_matrix
-from src.config import (DEV_MONTHS, HORIZON, INTERVAL_LEVEL, LGB_HORIZONS, MIN_HISTORY_HW,
+from src.config import (DEV_MONTHS, HORIZON, INTERVAL_LEVEL, LGB_HORIZONS, MIN_HISTORY_HW, TINY_LEVEL,
                         MIN_HISTORY_SARIMA, N_FOLDS, N_SARIMA_SERIES, OUT_DIR, SEED)
 from src.features import FEATURE_COLUMNS, build_supervised, origin_features
 
@@ -283,14 +283,85 @@ def score(actual: np.ndarray, forecast: np.ndarray) -> dict:
     }
 
 
-def relative_error_quantiles(errors: pd.DataFrame, level: float = INTERVAL_LEVEL) -> pd.DataFrame:
-    """Pooled relative errors per method and horizon step, computed fold by fold from the other folds.
+def volume_bands(wide: pd.DataFrame, upto: int) -> pd.Series:
+    """A volume band per series, from terciles of its own mean level in the first `upto` months.
 
-    Three folds give only three errors per series and horizon, which is too few to set a quantile, so
-    errors are divided by the series level at the origin and pooled across series. For each fold the
-    quantiles come from the remaining folds only: the fold being scored contributes nothing to the
-    width it is scored against, so the coverage in the first fold is a fair test rather than a
-    self-fulfilling one.
+    The round-3 review found LightGBM's two-month intervals implausibly wide on high-volume series.
+    The cause was pooling: relative errors from series that sell about one unit a month were setting
+    the quantiles for series that sell hundreds, and a relative error is a very different animal at
+    those two scales. Banding the pool fixes the cause rather than clipping the symptom, and the band
+    is computed from the training window only.
+    """
+    levels = wide.iloc[:, :upto].mean(axis=1, skipna=True)
+    ranks = levels.rank(method="first")
+    tercile = np.ceil(ranks / (len(levels) / 3)).clip(1, 3).astype(int)
+    return tercile.map({1: "low", 2: "mid", 3: "high"})
+
+
+SCALE_SHRINK = 5.0
+
+
+def interval_scales(errors: pd.DataFrame, k: float = SCALE_SHRINK) -> pd.DataFrame:
+    """A per-series error scale for every method, horizon and fold, shrunk toward its volume band's.
+
+    One pooled relative width cannot serve every series. A series that swings by half its level every
+    month needs a wide interval; a steady one does not, and giving both the same relative width leaves
+    the volatile series under-covered and the steady ones padded. The round-3 review saw the extreme
+    case of that: LightGBM's two-month intervals on high-volume series were set by relative errors
+    from series selling a handful of units a month.
+
+    So each series gets its own scale - the mean absolute error of the other folds at the same method
+    and horizon - shrunk toward the mean absolute error of its volume band by `k` pseudo-observations,
+    because two folds give only two errors per series. The scale is computed from the folds that do
+    not include the one being scored, so a fold never sets the width it is judged against.
+    """
+    parts = []
+    for fold in sorted(errors["fold"].unique()):
+        scored = errors[errors["fold"] == fold]
+        other = errors[errors["fold"] != fold].copy()
+        other["abs_error"] = other["forecast"] - other["actual"]
+        other["abs_error"] = other["abs_error"].abs()
+        own = (other.groupby(["method", "h", "series"])["abs_error"]
+               .agg(own_scale="mean", own_n="size").reset_index())
+        band = (other.groupby(["method", "h", "scale_band"])["abs_error"]
+                .mean().rename("band_scale").reset_index())
+        scale = scored.merge(own, on=["method", "h", "series"], how="left")
+        scale = scale.merge(band, on=["method", "h", "scale_band"], how="left")
+        scale["own_n"] = scale["own_n"].fillna(0.0)
+        scale["own_scale"] = scale["own_scale"].fillna(0.0)
+        scale["scale"] = ((scale["own_n"] * scale["own_scale"] + k * scale["band_scale"])
+                          / (scale["own_n"] + k))
+        scale["scale"] = scale["scale"].clip(lower=0.25)
+        parts.append(scale[["method", "h", "fold", "series", "scale"]])
+    return pd.concat(parts, ignore_index=True)
+
+
+def final_scales(preds: pd.DataFrame, k: float = SCALE_SHRINK) -> pd.DataFrame:
+    """The same per-series error scale, but from every backtest fold, for the holdout and the future.
+
+    The holdout and the six future months have no other folds to draw a scale from, so the scale is
+    the series' mean absolute error over the whole backtest, shrunk toward its volume band's the same
+    way `interval_scales` shrinks the fold-by-fold version.
+    """
+    sub = preds.copy()
+    sub["abs_error"] = (sub["forecast"] - sub["actual"]).abs()
+    own = (sub.groupby(["method", "h", "series", "scale_band"])["abs_error"]
+           .agg(own_scale="mean", own_n="size").reset_index())
+    band = (sub.groupby(["method", "h", "scale_band"])["abs_error"]
+            .mean().rename("band_scale").reset_index())
+    own = own.merge(band, on=["method", "h", "scale_band"], how="left")
+    own["scale"] = ((own["own_n"] * own["own_scale"] + k * own["band_scale"])
+                    / (own["own_n"] + k)).clip(lower=0.25)
+    return own
+
+
+def relative_error_quantiles(errors: pd.DataFrame, level: float = INTERVAL_LEVEL) -> pd.DataFrame:
+    """Quantiles of the standardised error per method, horizon and fold, from the other folds only.
+
+    Errors are divided by their own series' scale, so one set of quantiles can serve series of very
+    different volatility; the width comes back per series when the quantile is multiplied by that
+    series' scale. For each fold the quantiles come from the remaining folds only, so the coverage on
+    a fold is a fair test rather than a self-fulfilling one.
     """
     alpha = (1 - level) / 2
     parts = []
@@ -299,13 +370,13 @@ def relative_error_quantiles(errors: pd.DataFrame, level: float = INTERVAL_LEVEL
         if other.empty:
             continue
         q = (
-            other.groupby(["method", "h"])["rel_error"]
+            other.groupby(["method", "h"])["standardised_error"]
             .quantile([alpha, 1 - alpha])
             .unstack()
             .rename(columns={alpha: "q_low", 1 - alpha: "q_high"})
             .reset_index()
         )
-        q["n_errors"] = other.groupby(["method", "h"])["rel_error"].count().values
+        q["n_errors"] = other.groupby(["method", "h"])["standardised_error"].count().values
         q["fold"] = fold
         parts.append(q)
     return pd.concat(parts, ignore_index=True)
@@ -371,7 +442,19 @@ def run_backtest(wide_dev: pd.DataFrame, groups: pd.Series) -> tuple[pd.DataFram
                         }
                     )
     preds = pd.DataFrame(records)
-    preds["rel_error"] = (preds["forecast"] - preds["actual"]) / preds["level_at_origin"]
+    # The band is fixed per series from the development window, so the same series is in the same
+    # band in every fold and in the holdout. It sets where a series' scale is shrunk toward.
+    bands = volume_bands(wide_dev, wide_dev.shape[1])
+    preds["volume_band"] = preds["series"].map(bands)
+    # Series too small for a relative width form their own shrinkage group, so a scale from the
+    # bigger series in the low band cannot reach them.
+    dev_level = wide_dev.mean(axis=1)
+    scale_bands = pd.Series(np.where(dev_level < TINY_LEVEL, "tiny", bands), index=bands.index)
+    preds["scale_band"] = preds["series"].map(scale_bands)
+
+    scales = interval_scales(preds)
+    preds = preds.merge(scales, on=["method", "h", "fold", "series"], how="left")
+    preds["standardised_error"] = (preds["forecast"] - preds["actual"]) / preds["scale"]
 
     quantiles = relative_error_quantiles(preds)
     preds = preds.merge(quantiles, on=["method", "h", "fold"], how="left")
@@ -382,20 +465,64 @@ def run_backtest(wide_dev: pd.DataFrame, groups: pd.Series) -> tuple[pd.DataFram
     # every empirical interval: the bounds were on the wrong sides of the point forecast.
     preds.loc[empirical, "lower"] = (
         preds.loc[empirical, "forecast"]
-        - preds.loc[empirical, "q_high"] * preds.loc[empirical, "level_at_origin"]
+        - preds.loc[empirical, "q_high"] * preds.loc[empirical, "scale"]
     )
     preds.loc[empirical, "upper"] = (
         preds.loc[empirical, "forecast"]
-        - preds.loc[empirical, "q_low"] * preds.loc[empirical, "level_at_origin"]
+        - preds.loc[empirical, "q_low"] * preds.loc[empirical, "scale"]
     )
     preds.loc[~empirical, "lower"] = preds.loc[~empirical, "lower_model"]
     preds.loc[~empirical, "upper"] = preds.loc[~empirical, "upper_model"]
     preds["lower"] = preds["lower"].clip(lower=0)
 
+    interval_plausibility(preds)
     metrics = build_metrics(preds)
     if skipped:
         pd.DataFrame(skipped).to_csv(OUT_DIR / "skipped_series.csv", index=False)
     return metrics, preds
+
+
+def interval_plausibility(preds: pd.DataFrame, limit: float = 0.5,
+                          outlier_ratio: float = 2.0) -> pd.DataFrame:
+    """Check that interval widths are plausible for the series they belong to.
+
+    The round-3 review found LightGBM's two-month intervals implausibly wide on high-volume series,
+    because relative errors from tiny series were pooled with all others, and nothing in the project
+    noticed. This is the check that notices. Two rules, applied to the mid and high volume bands where
+    a width relative to the series level is meaningful (on the low band the level is near zero and the
+    ratio is unstable, so those rows are reported but not flagged):
+
+    * absolute - a mean interval wider than `limit` of the series level;
+    * relative - a method more than `outlier_ratio` times the median width of the other methods at
+      the same horizon and band, which is the signature of one method's errors being pooled wrong.
+
+    The table is written every run and the widest rows are printed, so an implausible interval is seen
+    rather than shipped.
+    """
+    has_bounds = preds.dropna(subset=["lower", "upper"]).copy()
+    has_bounds["width_rel"] = (has_bounds["upper"] - has_bounds["lower"]) / has_bounds["level_at_origin"]
+    table = (
+        has_bounds.groupby(["method", "h", "volume_band"])
+        .agg(n=("width_rel", "size"), mean_width_rel=("width_rel", "mean"),
+             max_width_rel=("width_rel", "max"))
+        .reset_index()
+    )
+    median_peers = table.groupby(["h", "volume_band"])["mean_width_rel"].transform("median")
+    table["peer_median_rel"] = median_peers.round(4)
+    table["ratio_to_peers"] = (table["mean_width_rel"] / median_peers).round(3)
+    scored = table["volume_band"].isin(["mid", "high"])
+    table["flag"] = scored & ((table["mean_width_rel"] > limit) |
+                              (table["ratio_to_peers"] > outlier_ratio))
+    table = table.sort_values("mean_width_rel", ascending=False)
+    table.to_csv(OUT_DIR / "interval_plausibility.csv", index=False)
+    for row in table.head(3).itertuples():
+        print(f"widest interval [{'FLAG' if row.flag else 'ok'}] {row.method} h={row.h} "
+              f"{row.volume_band}: {row.mean_width_rel:.3f} of the level, "
+              f"{row.ratio_to_peers:.2f}x the peer median")
+    flagged = table[table["flag"]]
+    print(f"interval plausibility: {len(flagged)} of {int(scored.sum())} mid/high rows flagged "
+          f"(width > {limit:.0%} of level or > {outlier_ratio:.1f}x peers)")
+    return table
 
 
 def build_metrics(preds: pd.DataFrame) -> pd.DataFrame:
@@ -469,7 +596,11 @@ def interval_evaluation(preds: pd.DataFrame) -> pd.DataFrame:
                 "method": method, "window": "backtest", "n": int(len(g)),
                 "coverage": float(inside.mean()),
                 "mean_width": float((g["upper"] - g["lower"]).mean()),
-                "mean_width_rel": float(((g["upper"] - g["lower"]) / g["level_at_origin"]).mean()),
+                # The share of level is quoted for series above the tiny threshold: at a level of one
+                # or two units the ratio measures integer granularity, not uncertainty.
+                "mean_width_rel": float(((g["upper"] - g["lower"]) /
+                                         g["level_at_origin"])[g["level_at_origin"] >= TINY_LEVEL].mean()),
+                "n_above_tiny": int((g["level_at_origin"] >= TINY_LEVEL).sum()),
                 "interval_level": INTERVAL_LEVEL,
             }
         )
