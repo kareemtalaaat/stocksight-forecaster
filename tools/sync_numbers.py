@@ -327,12 +327,11 @@ def main() -> None:
         "SAMPLE_TABLE": sample_table(),
         "HOLDOUT_DETAIL_TABLE": holdout_detail_table(),
         "GROUP_GAIN_TABLE": group_gain_table(),
-        "RUNTIME_TABLE": runtime_table(),
     }
     values = tokens()
     changed = []
     for path, markers in ((README, ["BACKTEST_TABLE", "INTERVAL_TABLE", "GROUP_TABLE", "HOLDOUT_DETAIL_TABLE",
-                                    "RESIDUAL_TABLE", "RESIDUAL_SUMMARY_TABLE", "SAMPLE_TABLE", "RUNTIME_TABLE"]),
+                                    "RESIDUAL_TABLE", "RESIDUAL_SUMMARY_TABLE", "SAMPLE_TABLE"]),
                           (REPORT, ["HOLDOUT_TABLE", "GROUP_GAIN_TABLE", "RESIDUAL_SUMMARY_TABLE",
                                     "SAMPLE_TABLE"])):
         current = path.read_text(encoding="utf-8")

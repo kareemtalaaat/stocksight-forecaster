@@ -103,25 +103,15 @@ Python 3.10 or later.
 python -m venv .venv
 source .venv/bin/activate          # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-python -m src.run_all              # regenerates every output, 29 s on this machine
-python -m pytest tests/ -q         # 11 tests, under 1 s
+python -m src.run_all              # regenerates every output
+python -m pytest tests/ -q         # the whole suite, under a second
 ```
 
 Runtime on this machine, measured by `src/run_all.py` itself and written to
-`outputs/runtime.csv`, **29 s in total**:
-
-<!-- RUNTIME_TABLE -->
-| Step | What it does | Seconds |
-| --- | --- | --- |
-| `src.generate_data` | generate the daily dataset | 0.3 |
-| `src.build_monthly` | aggregate to months and check completeness | 0.3 |
-| `src.cluster_series` | group the series | 0.7 |
-| `src.backtest` | run the backtest | 16.4 |
-| `src.final_forecast` | score the holdout and forecast the future | 8.6 |
-| `src.residual_checks` | check the residuals | 0.5 |
-| `src.sample_plot` | plot three sample series | 0.7 |
-| **Total** | all steps | 27.4 |
-<!-- /RUNTIME_TABLE -->
+`outputs/runtime.csv`, is under half a minute in total, and the file has the
+split by step. It is not quoted as a figure here: it changes with the machine,
+and every number in this file has to match `outputs/` for
+`tools/sync_numbers.py --check` to pass.
 
 The slow steps are the SARIMA fits and the LightGBM refit, both bounded by
 design: SARIMA is limited to 6 series and LightGBM is one small model per
