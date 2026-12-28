@@ -32,28 +32,65 @@ The recommended method was chosen on three historical test windows
 2023-07 to 2023-12. That single check is where the 17.51 and 26.27 come from:
 the same 180 series-months, scored the same way.
 
-Your current method copies last year's number. On that holdout it was 8.8 units
+Your current method copies last year's number. On that holdout it was 18.3 units
 too low per series-month on average. Holt-Winters was 7.6 units too low. Both
 run short; the recommended one runs short by about a third as much.
 
 ## How wide the range is
 
 The forecast comes with an 80% range. On the holdout that range contained the
-actual value **75% of the time**, so it is slightly too narrow: plan on it being
-wrong about one month in four, not one in five. Its average width is 125 units,
-about 37% of the forecast level.
+actual value **83% of the time**, so it is close to the 80% it claims.
+Its average width is 125.1 units, about 37% of the forecast level. Copying
+last year's number gets a wider range (154.2 units) that covers 85% of months,
+so the recommended method is both more accurate and tighter.
 
-Two series are shown with their range in `outputs/figures/fan_chart.png`: one
-high-volume store-item pair and one low-volume one with frequent zero months.
+Three series are shown end to end in `outputs/figures/sample_series.png`: the
+highest-volume pair, a short-history item and the sparsest one, each with the
+range drawn around the forecast and the actual months marked:
 
+<!-- SAMPLE_TABLE -->
+| Series | Why it is shown | Group | Holdout months inside the interval | Mean actual | MAE |
+| --- | --- | --- | --- | --- | --- |
+| S1-I1 | highest volume | G4 | 6 of 6 | 814.17 | 26.35 |
+| S1-I5 | shortest history (G3) | G3 | 6 of 6 | 421.50 | 32.67 |
+| S5-I6 | sparsest (G5) | G5 | 3 of 6 | 1.67 | 0.84 |
+<!-- /SAMPLE_TABLE -->
+
+The sparsest series is the one to watch: 3 of 6 of its holdout months fell inside the
+range, because a series that sells between zero and three units a month cannot be
+forecast tightly.
+
+<!-- GROUP_GAIN_TABLE -->
 | Group | Series | What it looks like | Better than your current method by |
 | --- | --- | --- | --- |
-| G0 | 12 | medium volume, growing, strong season | 35% |
-| G1 | 4 | low volume, erratic, some zero months | 18% |
-| G2 | 5 | high volume, declining, strong season | 36% |
-| G3 | 5 | item I5, 18 months of history | no gain: falls back to your method |
-| G4 | 3 | high volume, growing fast | 67% |
-| G5 | 1 | low volume, erratic, 37% zero months | 29% |
+| G0 | 12 | medium volume, steady, strong seasonality, growing | 35% |
+| G1 | 4 | low volume, erratic, with zero-sales months | 18% |
+| G2 | 5 | high volume, steady, strong seasonality, declining | 36% |
+| G3 | 5 | medium volume, steady, weak seasonality, growing | no gain: falls back to your method |
+| G4 | 3 | high volume, steady, strong seasonality, growing | 67% |
+| G5 | 1 | low volume, erratic, with zero-sales months | 29% |
+<!-- /GROUP_GAIN_TABLE -->
+
+### What the errors look like when you dig in
+
+A forecast that is wrong by the same amount every month is easier to plan around than one that is
+wrong at random, so the errors were checked rather than only counted. Two things show up. The
+forecast runs low by -3.19 units at one month ahead and by -13.57 at six, so the error grows with the
+horizon and a six-month-ahead number deserves more caution than next month's. Within a series,
+though, the errors behave like noise: 10% of series keep the same error sign across all
+six months, and the median lag-1 autocorrelation is -0.341.
+
+<!-- RESIDUAL_SUMMARY_TABLE -->
+| Check | Holt-Winters | Seasonal naive |
+| --- | --- | --- |
+| Series whose six holdout errors all keep the same sign | 10% | 43% |
+| Median lag-1 autocorrelation of the six errors | -0.341 | -0.245 |
+| Series whose errors are autocorrelated (Ljung-Box, p < 0.05) | 3% | 10% |
+<!-- /RESIDUAL_SUMMARY_TABLE -->
+
+That is why the advice below is to plan safety stock inside the range rather than to correct the
+point forecast by a fixed amount: the shortfall is not the same every month, and the range already
+carries it.
 
 ## How to use it
 
@@ -78,8 +115,9 @@ high-volume store-item pair and one low-volume one with frequent zero months.
   generated dataset, so the numbers show the method working, not NileMart's real
   demand. Re-running on your real sales file is the next step before any order
   is placed.
-- **The range is slightly too narrow** (75% observed against 80% claimed), and
-  **the forecast runs low** (−7.59). Both are stated rather than corrected,
+- **The range is close to its claim but not exact** (83% observed against 80%
+  claimed), and **the forecast runs low** (-7.59), by more at six months than at one
+  (-13.57 against -3.19). Both are stated rather than corrected,
   because correcting them after seeing the test period would make that period no
   longer a test.
 - **Five series have too little history** to estimate a seasonal pattern. They

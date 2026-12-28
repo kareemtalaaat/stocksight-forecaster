@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 import subprocess
 import sys
 import time
@@ -12,11 +13,14 @@ STEPS = [
     ("group the series", "src.cluster_series"),
     ("run the backtest", "src.backtest"),
     ("score the holdout and forecast the future", "src.final_forecast"),
+    ("check the residuals", "src.residual_checks"),
+    ("plot three sample series", "src.sample_plot"),
 ]
 
 
 def main() -> int:
     started = time.time()
+    timings = []
     for label, module in STEPS:
         step_start = time.time()
         print(f"\n=== {label} ({module}) ===", flush=True)
@@ -24,8 +28,18 @@ def main() -> int:
         if result.returncode != 0:
             print(f"step failed: {module}")
             return result.returncode
-        print(f"--- {module} took {time.time() - step_start:.1f}s")
-    print(f"\nall steps finished in {time.time() - started:.1f}s")
+        took = time.time() - step_start
+        timings.append({"step": module, "label": label, "seconds": round(took, 1)})
+        print(f"--- {module} took {took:.1f}s")
+    total = time.time() - started
+    out = Path(__file__).resolve().parent.parent / "outputs" / "runtime.csv"
+    import csv
+    with out.open("w", newline="") as fh:
+        writer = csv.DictWriter(fh, fieldnames=["step", "label", "seconds"])
+        writer.writeheader()
+        writer.writerows(timings)
+        writer.writerow({"step": "TOTAL", "label": "all steps", "seconds": round(total, 1)})
+    print(f"\nall steps finished in {total:.1f}s")
     return 0
 
 

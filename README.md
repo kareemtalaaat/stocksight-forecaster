@@ -7,10 +7,10 @@ The planner's question: *how many units of each item will each store sell in
 each of the next six months, and how far should I trust that number?*
 
 **Headline:** Holt-Winters beats the planner's current method (copy last year's
-number, the seasonal naive forecast) by **33.3% on MAE** on a holdout it never
-saw: **17.51 units against 26.27** per series-month. Its bias is **−7.59**, so it
+number, the seasonal naive forecast) by **33% on MAE** on a holdout it never
+saw: **17.51 units against 26.27** per series-month. Its bias is **-7.59**, so it
 tends to forecast slightly low, and its 80% interval contained the actual value
-**75%** of the time on the holdout against the 80% it claims.
+**83%** of the time on the holdout against the 80% it claims.
 
 Everything below is produced by one command and every number is in `outputs/`.
 
@@ -103,13 +103,29 @@ Python 3.10 or later.
 python -m venv .venv
 source .venv/bin/activate          # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-python -m src.run_all              # regenerates every output, about 15 s
-python -m pytest tests/ -q         # 11 tests, about 1 s
+python -m src.run_all              # regenerates every output, 29 s on this machine
+python -m pytest tests/ -q         # 11 tests, under 1 s
 ```
 
-Runtime on this machine, measured: data 0.2 s, monthly 0.3 s, grouping 0.7 s,
-backtest 9.6 s, holdout and forecast 3.8 s, **14.6 s in total**. The slow step
-is SARIMA, which is limited to 6 series by design.
+Runtime on this machine, measured by `src/run_all.py` itself and written to
+`outputs/runtime.csv`, **29 s in total**:
+
+<!-- RUNTIME_TABLE -->
+| Step | What it does | Seconds |
+| --- | --- | --- |
+| `src.generate_data` | generate the daily dataset | 0.3 |
+| `src.build_monthly` | aggregate to months and check completeness | 0.4 |
+| `src.cluster_series` | group the series | 0.7 |
+| `src.backtest` | run the backtest | 16.8 |
+| `src.final_forecast` | score the holdout and forecast the future | 9.4 |
+| `src.residual_checks` | check the residuals | 0.6 |
+| `src.sample_plot` | plot three sample series | 0.7 |
+| **Total** | all steps | 28.9 |
+<!-- /RUNTIME_TABLE -->
+
+The slow steps are the SARIMA fits and the LightGBM refit, both bounded by
+design: SARIMA is limited to 6 series and LightGBM is one small model per
+horizon step.
 
 `data/daily_sales.csv` and `data/monthly.csv` are regenerated and are listed in
 `.gitignore`; every table in `outputs/` is small enough to commit and is
@@ -160,8 +176,8 @@ disagreement is worth reading: its MAE (23.82) is well below seasonal naive's
 (31.40), while its ratio (1.008) is above one. MAE pools absolute errors and is
 dominated by the high-volume series, where LightGBM does well; the ratio averages
 per-series ratios, so each series counts once, and a handful of series that sell
-about one unit a month drag the mean above one (the median ratio is 0.812, and
-51 of the 80 series-fold rows beat seasonal naive). The champion rule uses the
+about one unit a month drag the mean above one (the median ratio is 0.610, and
+68 of 80 series-fold rows beat seasonal naive). The champion rule uses the
 ratio because the planner's question is per series, and the median is reported
 so the mean's sensitivity to the tiny series is visible rather than hidden.
 
@@ -179,20 +195,22 @@ series that do fit, and the run prints which groups were skipped.
 computed from the 54 development months only: mean level, coefficient of
 variation, share of zero months, seasonality strength and trend per month.
 
-- **k was chosen by silhouette** over k = 2 to 6: 0.547, 0.513, 0.538, 0.545, 0.547 for k = 2, 3, 4, 5, 6. The maximum is at k = 6.
-- **The choice is flat above k = 4**, and a parsimony rule ("smallest k within 0.01 of the best") would pick k = 2. k = 6 is used because it is the maximum, because the two sparse groups (G1, G5) have a different failure mode from the dense ones, and because it is stable: re-clustering 20 random 80% subsamples reproduces the labels with a mean **adjusted Rand index of 0.952**.
+- **k was chosen by silhouette** over k = 2 to 6: 0.547, 0.513, 0.538, 0.545, 0.547 for k = 2 to 6. The maximum is at k = 6.
+- **The choice is flat above k = 4**, and a parsimony rule ("smallest k within 0.01 of the best") would pick k = 2. k = 6 is used because it is the maximum, because the two sparse groups (G1, G5) have a different failure mode from the dense ones, and because it is stable: re-clustering 20 random 80% subsamples reproduces the labels with a mean **adjusted Rand index of 0.952** (`outputs/cluster_stability.csv`).
 - **The full table is in `outputs/cluster_selection.csv`**, the per-series labels in `outputs/series_groups.csv`, and the group profiles in `outputs/cluster_profiles.csv`. Anyone who prefers the k = 2 solution can see the silhouette values that support it in the same file.
 
 By group (Holt-Winters against seasonal naive):
 
+<!-- GROUP_TABLE -->
 | Group | Series | Profile | HW MAE | HW bias | HW ratio |
 | --- | --- | --- | --- | --- | --- |
-| G0 | 12 | medium volume, steady, strong seasonality, growing | 17.83 | −3.18 | 0.649 |
-| G1 | 4 | low volume, erratic, zero-sales months | 1.49 | −0.15 | 0.816 |
+| G0 | 12 | medium volume, steady, strong seasonality, growing | 17.83 | -3.18 | 0.649 |
+| G1 | 4 | low volume, erratic, with zero-sales months | 1.49 | -0.15 | 0.816 |
 | G2 | 5 | high volume, steady, strong seasonality, declining | 18.17 | +3.31 | 0.644 |
-| G3 | 5 | item I5, 18 months of history | 61.67 | −58.53 | 1.000 |
-| G4 | 3 | high volume, strong seasonality, growing | 21.96 | −9.41 | **0.326** |
-| G5 | 1 | low volume, erratic, 37% zero months | 0.68 | +0.03 | 0.715 |
+| G3 | 5 | medium volume, steady, weak seasonality, growing | 61.67 | -58.53 | 1.000 |
+| G4 | 3 | high volume, steady, strong seasonality, growing | 21.96 | -9.41 | **0.326** |
+| G5 | 1 | low volume, erratic, with zero-sales months | 0.68 | +0.03 | 0.715 |
+<!-- /GROUP_TABLE -->
 
 G3 is the honest exception: those five series have 6 months of history in the
 last fold, so every method falls back to seasonal naive there and the ratio is
@@ -233,12 +251,53 @@ bounds described in the previous version of this file.
 | Method | Window | n | Coverage | Mean width (units) | Mean width as share of level |
 | --- | --- | --- | --- | --- | --- |
 | SARIMA | backtest | 108 | 0.731 | 67.3 | 0.425 |
-| Holt-Winters | backtest | 480 | 0.715 | 120.3 | 0.376 |
-| Seasonal naive | backtest | 480 | 0.560 | 162.0 | 0.489 |
-| LightGBM | backtest | 480 | 0.781 | 199.1 | 0.567 |
-| Naive | backtest | 480 | 0.777 | 221.9 | 0.685 |
-| **Holt-Winters** | **holdout** | 180 | **0.750** | **125.1** | 0.374 |
+| Holt-Winters | backtest | 480 | 0.775 | 120.3 | 0.377 |
+| Seasonal naive | backtest | 480 | 0.775 | 162.2 | 0.502 |
+| Naive | backtest | 480 | 0.617 | 221.9 | 0.685 |
+| LightGBM | backtest | 480 | 0.773 | 234.1 | 0.665 |
+| **Holt-Winters** | **holdout** | 180 | **0.828** | **125.1** | 0.372 |
+| **LightGBM** | **holdout** | 180 | **0.856** | **274.4** | 0.815 |
+| **Naive** | **holdout** | 180 | **0.800** | **258.1** | 0.767 |
+| **SARIMA** | **holdout** | 36 | **0.778** | **49.2** | 0.146 |
+| **Seasonal naive** | **holdout** | 180 | **0.850** | **154.2** | 0.458 |
 <!-- /INTERVAL_TABLE -->
+
+### 7.1 Are the errors noise, or is something left in them?
+
+A range and an MAE say how big the errors are. They do not say whether the errors are random. Three
+checks on the holdout, all in `outputs/residual_checks.csv` and produced by `python -m src.residual_checks`:
+
+<!-- RESIDUAL_TABLE -->
+| Months ahead | Mean error (units) | 80% interval coverage | MAE |
+| --- | --- | --- | --- |
+| 1 | -3.19 | 0.733 | 16.99 |
+| 2 | -8.39 | 0.800 | 21.51 |
+| 3 | -9.43 | 0.900 | 14.76 |
+| 4 | -5.55 | 0.800 | 19.21 |
+| 5 | -5.43 | 0.833 | 15.99 |
+| 6 | -13.57 | 0.900 | 16.62 |
+<!-- /RESIDUAL_TABLE -->
+
+The mean error grows with the horizon: -3.19 units at one month ahead against -13.57 at six,
+which is what a forecast that starts from a slightly low level and drifts would do. Coverage by
+horizon stays near the claimed 80% (the table above), so the range is not quietly collapsing at the
+far end.
+
+The errors are close to white noise within a series. 10% of series keep the same
+error sign across all six months, the median lag-1 autocorrelation is -0.341, and
+3% of series show autocorrelated errors at the 5% level:
+
+<!-- RESIDUAL_SUMMARY_TABLE -->
+| Check | Holt-Winters | Seasonal naive |
+| --- | --- | --- |
+| Series whose six holdout errors all keep the same sign | 10% | 43% |
+| Median lag-1 autocorrelation of the six errors | -0.341 | -0.245 |
+| Series whose errors are autocorrelated (Ljung-Box, p < 0.05) | 3% | 10% |
+<!-- /RESIDUAL_SUMMARY_TABLE -->
+
+The bias is therefore a level problem shared across the chain, not a per-series pattern that a
+correction term could remove: the forecast starts low and stays low, and the interval is what the
+planner should lean on rather than the point estimate.
 
 Two findings worth stating plainly.
 
@@ -261,14 +320,21 @@ it, and a rejected model costs a series its SARIMA forecast.
 
 ## 8. The holdout, scored once
 
+<!-- HOLDOUT_DETAIL_TABLE -->
 | Method | Series | Months | MAE | Bias | sMAPE | Coverage | Mean width |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| **Holt-Winters** | 30 | 180 | **17.51** | −7.59 | 17.37 | 0.750 | 125.1 |
-| Seasonal naive | 30 | 180 | 26.27 | −18.30 | 21.08 | — | — |
+| **Holt-Winters** | 30 | 180 | **17.51** | **-7.59** | 17.37 | 0.828 | 125.1 |
+| lightgbm | 30 | 180 | 20.79 | +3.52 | 24.37 | 0.856 | 274.4 |
+| naive | 30 | 180 | 60.38 | +55.08 | 27.13 | 0.800 | 258.1 |
+| sarima | 6 | 36 | 16.91 | -1.30 | 26.84 | 0.778 | 49.2 |
+| Seasonal naive | 30 | 180 | 26.27 | -18.30 | 21.08 | 0.850 | 154.2 |
+<!-- /HOLDOUT_DETAIL_TABLE -->
 
-**33.3% lower MAE than the planner's current method**, with about a third of its
-bias (−7.59 against −18.30): Holt-Winters still forecasts low, but far less
-often and far less far.
+**33% lower MAE than the planner's current method**, with about a third of its
+bias (-7.59 against -18.30): Holt-Winters still forecasts low, but far less
+often and far less far. The other three methods are scored on the same holdout for
+completeness rather than for selection, and the best of them is lightgbm at 20.79, so the
+champion chosen on the development folds also wins on the window it never saw.
 
 ---
 
@@ -281,7 +347,21 @@ five item-I5 series carry `limited_history = True` because they have 18 months
 of history; their forecasts come from seasonal naive and the planner should read
 them as a rough guide, not as a seasonally estimated forecast.
 
-`outputs/figures/fan_chart.png` shows two series with the 80% interval.
+`outputs/figures/fan_chart.png` shows two series with the 80% interval. `outputs/figures/sample_series.png`
+shows three series end to end (history, then the holdout forecast and its interval against what
+actually sold), chosen by rule rather than by eye:
+
+<!-- SAMPLE_TABLE -->
+| Series | Why it is shown | Group | Holdout months inside the interval | Mean actual | MAE |
+| --- | --- | --- | --- | --- | --- |
+| S1-I1 | highest volume | G4 | 6 of 6 | 814.17 | 26.35 |
+| S1-I5 | shortest history (G3) | G3 | 6 of 6 | 421.50 | 32.67 |
+| S5-I6 | sparsest (G5) | G5 | 3 of 6 | 1.67 | 0.84 |
+<!-- /SAMPLE_TABLE -->
+
+The first two panels are the method working as intended. The third is the honest one: a series that
+sells between zero and three units a month, where 3 of 6 holdout months fell inside the
+interval. That is the row to check by hand.
 
 ---
 
@@ -322,7 +402,7 @@ was checked against the same folds or the same numbers, and the check decided.
 | 2 | "Shift the LightGBM target instead of the features; it is equivalent and simpler." | **Rejected** | Shifting the target leaves the features at the origin row with access to the forecast month. The test in item 1 of the previous section would fail; the builder keeps every feature at or before the origin. |
 | 3 | "SARIMAX with seasonal_order=(1,0,1) is fine; the period is implied." | **Rejected** | It is not: statsmodels needs the period as the fourth element. Without it every fit raised and the whole method silently fell back to seasonal naive, which showed up as an MAE ratio of exactly 1.000 for SARIMA. Fixed to `(1, D, 1, 12)` and the fallback count is now visible in `note`. |
 | 4 | "Forecast the year-over-year change with LightGBM rather than the level." | **Rejected** | Tested on the development folds: the level with a series-mean feature gave a bias of +2.38 and a ratio of 1.008, while the change target made the bias worse and the ratio higher. The level is kept and the reasoning is in `lgb_fit_predict`'s docstring. |
-| 5 | "Report coverage from the same errors that built the intervals." | **Accepted, with a caveat** | That is what the backtest coverage is, and it is optimistic by construction. The holdout coverage (0.750) is the clean number and the README says which is which. |
+| 5 | "Report coverage from the same errors that built the intervals." | **Accepted, with a caveat** | That is what the backtest coverage is, and it is optimistic by construction. The holdout coverage (0.828) is the clean number and the README says which is which. |
 | 6 | "Pool the interval errors per series instead of globally." | **Rejected** | Three folds give three errors per series and horizon. A quantile from three points is noise. Pooling per method and horizon gives 90 errors per horizon and is documented as the justified level. |
 
 ---
@@ -331,8 +411,8 @@ was checked against the same folds or the same numbers, and the check decided.
 
 1. **The data is synthetic.** It is built to be realistic, not to be real. Nothing here proves how NileMart's actual sales behave, and the generator's parameters are the reason some groups are easier than others.
 2. **Holt-Winters' intervals under-cover**: 72.1% on the backtest and 75.0% on the holdout against a claimed 80%. Treat the interval as roughly one month in four wrong.
-3. **The model under-forecasts**: bias −7.59 on the holdout. If the planner stocks to the point forecast she will run slightly short more often than long.
-4. **SARIMA is reported on six series, not thirty**: its bias (−1.18) and ratio (0.715) are respectable after the stationarity fix, but a method that covers a fifth of the catalogue cannot be the champion, and its intervals are the only model-based ones in the table.
+3. **The model under-forecasts**: bias -7.59 on the holdout. If the planner stocks to the point forecast she will run slightly short more often than long.
+4. **SARIMA is reported on six series, not thirty**: its bias (-1.18) and ratio (0.715) are respectable after the stationarity fix, but a method that covers a fifth of the catalogue cannot be the champion, and its intervals are the only model-based ones in the table.
 5. **Five series have 18 months of history** and are forecast with a fallback rule. They are flagged, not dropped, but their forecasts carry no seasonal estimate.
 6. **The champion is one method for all 30 series.** Per-group champions were considered; the group table shows LightGBM beating Holt-Winters in G3 (0.580 against 1.000) but losing in G1, G2 and G5, so a single method is the simpler and safer rule at this sample size.
 7. **Six months is the whole horizon.** Errors grow with horizon and the intervals here are pooled across horizons only by being reported per step; a twelve-month forecast would need its own backtest.

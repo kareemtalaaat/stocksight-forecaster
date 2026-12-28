@@ -8,6 +8,7 @@ stale number in prose fails `--check` instead of surviving into a hand-in.
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from pathlib import Path
 
@@ -68,7 +69,7 @@ def interval_table() -> str:
 
 def holdout_table() -> str:
     summary = pd.read_csv(OUT / "holdout_summary.csv")
-    champ = summary[summary["method"] != "seasonal_naive"].iloc[0]
+    champ = summary[summary["method"] == "holt_winters"].iloc[0]
     bench = summary[summary["method"] == "seasonal_naive"].iloc[0]
     better = 100 * (1 - champ["mae"] / bench["mae"])
     return "\n".join([
@@ -84,38 +85,256 @@ def holdout_table() -> str:
     ])
 
 
-def replace(path: Path, marker: str, block: str) -> str:
-    text = path.read_text(encoding="utf-8")
-    start = text.index(f"<!-- {marker} -->")
-    end = text.index(f"<!-- /{marker} -->")
+def group_table() -> str:
+    metrics = pd.read_csv(OUT / "backtest_metrics.csv")
+    profiles = pd.read_csv(OUT / "cluster_profiles.csv")
+    groups = metrics[(metrics["level"] == "method_group") & (metrics["method"] == "holt_winters")]
+    lines = ["| Group | Series | Profile | HW MAE | HW bias | HW ratio |",
+             "| --- | --- | --- | --- | --- | --- |"]
+    for _, row in groups.sort_values("group").iterrows():
+        prof = profiles[profiles["group"] == row["group"]]
+        profile = str(prof["profile"].iloc[0]) if len(prof) else ""
+        ratio = row["mae_ratio_to_seasonal_naive"]
+        shown = f"**{ratio:.3f}**" if ratio < 0.4 else f"{ratio:.3f}"
+        lines.append(f"| {row['group']} | {int(row['n_series'])} | {profile} | "
+                     f"{fmt(row['mae'])} | {row['bias']:+.2f} | {shown} |")
+    return "\n".join(lines)
+
+
+def holdout_detail_table() -> str:
+    hold = pd.read_csv(OUT / "holdout_summary.csv")
+    names = {"holt_winters": "Holt-Winters", "seasonal_naive": "Seasonal naive"}
+    lines = ["| Method | Series | Months | MAE | Bias | sMAPE | Coverage | Mean width |",
+             "| --- | --- | --- | --- | --- | --- | --- | --- |"]
+    for _, row in hold.iterrows():
+        name = names.get(row["method"], row["method"])
+        bold = row["method"] == "holt_winters"
+        cov = f"{row['coverage']:.3f}" if pd.notna(row["coverage"]) else "—"
+        width = fmt(row["mean_width"], 1) if pd.notna(row["mean_width"]) else "—"
+        cells = [f"{int(row['n_series'])}", f"{int(row['n_months'])}", fmt(row["mae"]),
+                 f"{row['bias']:+.2f}", fmt(row["smape"]), cov, width]
+        if bold:
+            name = f"**{name}**"
+            cells = [f"**{c}**" if i in (2, 3) else c for i, c in enumerate(cells)]
+        lines.append(f"| {name} | " + " | ".join(cells) + " |")
+    return "\n".join(lines)
+
+
+def group_gain_table() -> str:
+    metrics = pd.read_csv(OUT / "backtest_metrics.csv")
+    profiles = pd.read_csv(OUT / "cluster_profiles.csv")
+    groups = metrics[(metrics["level"] == "method_group") & (metrics["method"] == "holt_winters")]
+    lines = ["| Group | Series | What it looks like | Better than your current method by |",
+             "| --- | --- | --- | --- |"]
+    for _, row in groups.sort_values("group").iterrows():
+        gain = 100 * (1 - row["mae_ratio_to_seasonal_naive"])
+        if gain <= 0.5:
+            shown = "no gain: falls back to your method"
+        else:
+            shown = f"{gain:.0f}%"
+        prof = profiles[profiles["group"] == row["group"]]
+        profile = str(prof["profile"].iloc[0]) if len(prof) else ""
+        lines.append(f"| {row['group']} | {int(row['n_series'])} | {profile} | {shown} |")
+    return "\n".join(lines)
+
+
+def runtime_table() -> str:
+    table = pd.read_csv(OUT / "runtime.csv")
+    lines = ["| Step | What it does | Seconds |", "| --- | --- | --- |"]
+    for _, row in table.iterrows():
+        name = "**Total**" if row["step"] == "TOTAL" else f"`{row['step']}`"
+        lines.append(f"| {name} | {row['label']} | {row['seconds']:.1f} |")
+    return "\n".join(lines)
+
+
+def residual_table() -> str:
+    res = pd.read_csv(OUT / "residual_checks.csv")
+    hw = res[(res["method"] == "holt_winters") & (res["check"] == "by_horizon")]
+    lines = ["| Months ahead | Mean error (units) | 80% interval coverage | MAE |",
+             "| --- | --- | --- | --- |"]
+    for _, row in hw.sort_values("horizon").iterrows():
+        lines.append(f"| {int(row['horizon'])} | {row['value']:+.2f} | {row['coverage']:.3f} | "
+                     f"{fmt(row['mae'])} |")
+    return "\n".join(lines)
+
+
+def residual_summary_table() -> str:
+    res = pd.read_csv(OUT / "residual_checks.csv")
+    names = {"holt_winters": "Holt-Winters", "seasonal_naive": "Seasonal naive"}
+    checks = [("sign_persistence", "Series whose six holdout errors all keep the same sign"),
+              ("median_lag1_autocorrelation", "Median lag-1 autocorrelation of the six errors"),
+              ("share_series_autocorrelated_p05", "Series whose errors are autocorrelated (Ljung-Box, p < 0.05)")]
+    lines = ["| Check | Holt-Winters | Seasonal naive |", "| --- | --- | --- |"]
+    for key, label in checks:
+        vals = {}
+        for method in ("holt_winters", "seasonal_naive"):
+            row = res[(res["check"] == key) & (res["method"] == method)]
+            vals[method] = float(row["value"].iloc[0]) if len(row) else float("nan")
+        if key == "median_lag1_autocorrelation":
+            cells = [f"{vals[m]:+.3f}" for m in ("holt_winters", "seasonal_naive")]
+        else:
+            cells = [f"{100 * vals[m]:.0f}%" for m in ("holt_winters", "seasonal_naive")]
+        lines.append(f"| {label} | {cells[0]} | {cells[1]} |")
+    return "\n".join(lines)
+
+
+def sample_table() -> str:
+    table = pd.read_csv(OUT / "sample_series.csv")
+    lines = ["| Series | Why it is shown | Group | Holdout months inside the interval | Mean actual | MAE |",
+             "| --- | --- | --- | --- | --- | --- |"]
+    for _, row in table.iterrows():
+        lines.append(f"| {row['series']} | {row['why_chosen']} | {row['group']} | "
+                     f"{int(row['holdout_months_inside_interval'])} of {int(row['holdout_months'])} | "
+                     f"{fmt(row['mean_actual'])} | {fmt(row['mae'])} |")
+    return "\n".join(lines)
+
+
+def tokens() -> dict[str, str]:
+    """Every number quoted in prose, computed from outputs/. A key that is missing from the text is
+    harmless; a token in the text with no value here is an error."""
+    hold = pd.read_csv(OUT / "holdout_summary.csv")
+    champ = hold[hold["method"] == "holt_winters"].iloc[0]
+    bench = hold[hold["method"] == "seasonal_naive"].iloc[0]
+    intervals = pd.read_csv(OUT / "interval_evaluation.csv")
+    bt = intervals[(intervals["window"] == "backtest") & (intervals["method"] == "holt_winters")]
+    metrics = pd.read_csv(OUT / "backtest_metrics.csv")
+    overall = metrics[(metrics["level"] == "method_overall") & (metrics["method"] == "holt_winters")].iloc[0]
+    lgb = metrics[(metrics["level"] == "method_overall") & (metrics["method"] == "lightgbm")].iloc[0]
+    per_series = metrics[metrics["level"] == "series"]
+    hw_series = per_series[per_series["method"] == "holt_winters"]
+    res = pd.read_csv(OUT / "residual_checks.csv")
+
+    def res_value(check: str, method: str = "holt_winters") -> float:
+        row = res[(res["check"] == check) & (res["method"] == method)]
+        return float(row["value"].iloc[0])
+
+    def horizon_value(check: str, h: int) -> float:
+        row = res[(res["check"] == check) & (res["method"] == "holt_winters") & (res["horizon"] == h)]
+        return float(row["value"].iloc[0])
+
+    sarima = metrics[(metrics["level"] == "method_overall") & (metrics["method"] == "sarima")].iloc[0]
+    sn_bt = metrics[(metrics["level"] == "method_overall") & (metrics["method"] == "seasonal_naive")].iloc[0]
+    folds = metrics[(metrics["level"] == "method_fold") & (metrics["method"] == "holt_winters")]
+    lgb_folds = metrics[(metrics["level"] == "method_fold") & (metrics["method"] == "lightgbm")]
+    g3 = metrics[(metrics["level"] == "method_group") & (metrics["method"] == "holt_winters")
+                 & (metrics["group"] == "G3")].iloc[0]
+    sarima_int = intervals[(intervals["window"] == "backtest") & (intervals["method"] == "sarima")].iloc[0]
+    stability = pd.read_csv(OUT / "cluster_stability.csv").iloc[0]
+    selection = pd.read_csv(OUT / "cluster_selection.csv")
+    sample = pd.read_csv(OUT / "sample_series.csv")
+    runtime = pd.read_csv(OUT / "runtime.csv")
+    others = hold[(hold["method"] != "holt_winters") & (hold["n_series"] >= 30)]
+    best_other = others.sort_values("mae").iloc[0]
+    gap = 100 * (1 - champ["mae"] / bench["mae"])
+    return {
+        "mae_hw": fmt(champ["mae"]),
+        "mae_sn": fmt(bench["mae"]),
+        "bias_hw": f"{champ['bias']:+.2f}",
+        "bias_sn": f"{bench['bias']:+.2f}",
+        "bias_hw_abs": fmt(abs(champ["bias"]), 1),
+        "bias_sn_abs": fmt(abs(bench["bias"]), 1),
+        "gap_pct": f"{gap:.0f}%",
+        "gap_units": fmt(bench["mae"] - champ["mae"], 1),
+        "cov_hw_holdout": f"{champ['coverage']:.3f}",
+        "cov_hw_holdout_pct": f"{100 * champ['coverage']:.0f}%",
+        "cov_sn_holdout_pct": f"{100 * bench['coverage']:.0f}%",
+        "width_hw": fmt(champ["mean_width"], 1),
+        "width_sn": fmt(bench["mean_width"], 1),
+        "width_share_hw": f"{100 * champ['mean_width'] / hold['n_months'].sum():.0f}",
+        "width_share_pct": f"{100 * intervals[(intervals['window'] == 'holdout') & (intervals['method'] == 'holt_winters')]['mean_width_rel'].iloc[0]:.0f}%",
+        "cov_hw_backtest": f"{bt['coverage'].iloc[0]:.3f}",
+        "ratio_hw": f"{overall['mae_ratio_to_seasonal_naive']:.3f}",
+        "ratio_lgb": f"{lgb['mae_ratio_to_seasonal_naive']:.3f}",
+        "mae_lgb": fmt(lgb["mae"]),
+        "smape_lgb": fmt(lgb["smape"], 1),
+        "median_ratio": f"{hw_series['mae_ratio_to_seasonal_naive'].median():.3f}",
+        "rows_beating_sn": f"{int((hw_series['mae_ratio_to_seasonal_naive'] < 1).sum())} of {len(hw_series)}",
+        "mae_sarima": fmt(sarima["mae"]),
+        "bias_sarima": f"{sarima['bias']:+.2f}",
+        "ratio_sarima": f"{sarima['mae_ratio_to_seasonal_naive']:.3f}",
+        "width_sarima": fmt(sarima_int["mean_width"], 1),
+        "cov_sarima_pct": f"{100 * sarima_int['coverage']:.1f}%",
+        "n_sarima": f"{int(sarima_int['n'])}",
+        "ratio_hw_fold_min": f"{folds['mae_ratio_to_seasonal_naive'].min():.3f}",
+        "ratio_hw_fold_max": f"{folds['mae_ratio_to_seasonal_naive'].max():.3f}",
+        "ratio_lgb_fold3": f"{lgb_folds.loc[lgb_folds['fold'].idxmax(), 'mae_ratio_to_seasonal_naive']:.3f}",
+        "mae_sn_backtest": fmt(sn_bt["mae"]),
+        "g3_mae": fmt(g3["mae"]),
+        "g3_ratio": f"{g3['mae_ratio_to_seasonal_naive']:.3f}",
+        "holdout_best_other": f"{best_other['method'].replace('_', '-')} at {fmt(best_other['mae'])}",
+        "runtime_total": f"{runtime[runtime['step'] == 'TOTAL']['seconds'].iloc[0]:.0f} s",
+        "bias_h1": f"{horizon_value('by_horizon', 1):+.2f}",
+        "bias_h6": f"{horizon_value('by_horizon', 6):+.2f}",
+        "sign_persistence_pct": f"{100 * res_value('sign_persistence'):.0f}%",
+        "lag1_median": f"{res_value('median_lag1_autocorrelation'):+.3f}",
+        "autocorr_share_pct": f"{100 * res_value('share_series_autocorrelated_p05'):.0f}%",
+        "stability_ari": f"{stability['stability_ari']:.3f}",
+        "chosen_k": f"{int(stability['chosen_k'])}",
+        "silhouettes": ", ".join(f"{v:.3f}" for v in selection["silhouette"]),
+        "k_range": f"{int(selection['k'].min())} to {int(selection['k'].max())}",
+        "sample_low_inside": f"{int(sample['holdout_months_inside_interval'].min())} of {int(sample['holdout_months'].max())}",
+    }
+
+
+TOKEN_RE = re.compile(r"\{\{([a-z0-9_]+)\}\}")
+
+
+def apply_tokens(text: str, values: dict[str, str], where: str) -> str:
+    def sub(match):
+        key = match.group(1)
+        if key not in values:
+            raise KeyError(f"{where}: no generated value for token {{{{{key}}}}}")
+        return values[key]
+
+    return TOKEN_RE.sub(sub, text)
+
+
+def replace_text(text: str, marker: str, block: str, where: str) -> str:
+    try:
+        start = text.index(f"<!-- {marker} -->")
+        end = text.index(f"<!-- /{marker} -->")
+    except ValueError as exc:
+        raise KeyError(f"{where}: marker missing") from exc
     new = f"<!-- {marker} -->\n{block}\n<!-- /{marker} -->"
     return text[:start] + new + text[end + len(f"<!-- /{marker} -->"):]
 
 
 def main() -> None:
-    blocks = {"BACKTEST_TABLE": backtest_table(), "INTERVAL_TABLE": interval_table()}
+    blocks = {
+        "BACKTEST_TABLE": backtest_table(),
+        "INTERVAL_TABLE": interval_table(),
+        "GROUP_TABLE": group_table(),
+        "RESIDUAL_TABLE": residual_table(),
+        "RESIDUAL_SUMMARY_TABLE": residual_summary_table(),
+        "SAMPLE_TABLE": sample_table(),
+        "HOLDOUT_DETAIL_TABLE": holdout_detail_table(),
+        "GROUP_GAIN_TABLE": group_gain_table(),
+        "RUNTIME_TABLE": runtime_table(),
+    }
+    values = tokens()
     changed = []
-    for marker, block in blocks.items():
-        current = README.read_text(encoding="utf-8")
-        updated = replace(README, marker, block)
+    for path, markers in ((README, ["BACKTEST_TABLE", "INTERVAL_TABLE", "GROUP_TABLE", "HOLDOUT_DETAIL_TABLE",
+                                    "RESIDUAL_TABLE", "RESIDUAL_SUMMARY_TABLE", "SAMPLE_TABLE", "RUNTIME_TABLE"]),
+                          (REPORT, ["HOLDOUT_TABLE", "GROUP_GAIN_TABLE", "RESIDUAL_SUMMARY_TABLE",
+                                    "SAMPLE_TABLE"])):
+        current = path.read_text(encoding="utf-8")
+        updated = current
+        for marker in markers:
+            block = holdout_table() if marker == "HOLDOUT_TABLE" else blocks[marker]
+            updated = replace_text(updated, marker, block, f"{path.name}:{marker}")
+        updated = apply_tokens(updated, values, path.name)
         if updated != current:
-            changed.append(f"README.md:{marker}")
+            changed.append(path.name)
             if not args.check:
-                README.write_text(updated, encoding="utf-8")
-    current = REPORT.read_text(encoding="utf-8")
-    updated = replace(REPORT, "HOLDOUT_TABLE", holdout_table())
-    if updated != current:
-        changed.append("report/REPORT.md:HOLDOUT_TABLE")
-        if not args.check:
-            REPORT.write_text(updated, encoding="utf-8")
+                path.write_text(updated, encoding="utf-8")
     if args.check and changed:
-        print("stale tables: " + ", ".join(changed))
+        print("stale numbers in: " + ", ".join(changed))
         sys.exit(1)
-    print("tables rebuilt from outputs/" if not args.check else "every table matches outputs/")
+    print("every table and every {{token}} matches outputs/" if args.check
+          else "tables and tokens rebuilt from outputs/")
     if not args.check:
         for marker, block in blocks.items():
             print(f"\n--- {marker} ---\n{block}")
-        print(f"\n--- HOLDOUT_TABLE ---\n{holdout_table()}")
 
 
 if __name__ == "__main__":

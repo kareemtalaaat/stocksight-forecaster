@@ -376,13 +376,17 @@ def run_backtest(wide_dev: pd.DataFrame, groups: pd.Series) -> tuple[pd.DataFram
     quantiles = relative_error_quantiles(preds)
     preds = preds.merge(quantiles, on=["method", "h", "fold"], how="left")
     empirical = preds["method"] != "sarima"
+    # The error is defined as forecast minus actual, so the quantiles are quantiles of the error.
+    # Solving actual = forecast - error puts the high error quantile on the lower bound and the low
+    # error quantile on the upper bound. Adding them to the forecast, as this did before, mirrored
+    # every empirical interval: the bounds were on the wrong sides of the point forecast.
     preds.loc[empirical, "lower"] = (
         preds.loc[empirical, "forecast"]
-        + preds.loc[empirical, "q_low"] * preds.loc[empirical, "level_at_origin"]
+        - preds.loc[empirical, "q_high"] * preds.loc[empirical, "level_at_origin"]
     )
     preds.loc[empirical, "upper"] = (
         preds.loc[empirical, "forecast"]
-        + preds.loc[empirical, "q_high"] * preds.loc[empirical, "level_at_origin"]
+        - preds.loc[empirical, "q_low"] * preds.loc[empirical, "level_at_origin"]
     )
     preds.loc[~empirical, "lower"] = preds.loc[~empirical, "lower_model"]
     preds.loc[~empirical, "upper"] = preds.loc[~empirical, "upper_model"]

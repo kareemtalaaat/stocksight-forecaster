@@ -9,8 +9,8 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-from src.backtest import (HORIZON, holt_winters, interval_evaluation, naive,
-                          seasonal_naive, smape)
+from src.backtest import (HORIZON, choose_sarima_series, holt_winters, interval_evaluation,
+                          naive, sarima_forecast, seasonal_naive, smape)
 from src.build_monthly import build_monthly, load_daily, wide_matrix
 from src.config import (DEV_MONTHS, FIG_DIR, FUTURE_END, FUTURE_START, HOLDOUT_END,
                         HOLDOUT_START, INTERVAL_LEVEL, MIN_HISTORY_HW, OUT_DIR)
@@ -64,7 +64,23 @@ def main() -> None:
 
     champion = choose_champion(metrics)
     print(f"champion chosen on the development backtest only: {champion}")
-    quant = interval_quantiles(preds, champion)
+    # One set of empirical error quantiles per method, so every method carries its own interval on
+    # both windows and the holdout comparison is like for like rather than champion-only. SARIMA keeps
+    # its model-based interval, as it does on the backtest.
+    holdout_methods = [m for m in METHODS_WITH_ALL_SERIES]
+    quantiles = {
+        m: interval_quantiles(preds, m) for m in holdout_methods if (preds["method"] == m).any()
+    }
+    quant = quantiles[champion]
+    # LightGBM is fitted once at the last development origin and scored on the holdout for all series.
+    # The full matrix is passed because the supervised builder needs the target months to exist; the
+    # training rows are filtered to targets at or before the origin, so no holdout actual is learned.
+    lgb_holdout = lgb_fit_predict(wide, groups, DEV_MONTHS - 1)
+    # The six SARIMA series were chosen on the development window, so scoring them on the holdout
+    # leaks nothing; the selection is repeated here only to recover their names.
+    sarima_series = choose_sarima_series(wide.iloc[:, :DEV_MONTHS], groups,
+                                         wide.columns[DEV_MONTHS - 1])
+    print(f"holdout methods: {holdout_methods + ['sarima (6 series)']}")
 
     dev_columns = wide.columns[:DEV_MONTHS]
     holdout_columns = wide.columns[DEV_MONTHS:DEV_MONTHS + HORIZON]
@@ -82,13 +98,28 @@ def main() -> None:
             continue
         level = max(float(np.mean(observed[-12:])), 1.0)
         limited = len(observed) < MIN_HISTORY_HW
-        for method in (champion, "seasonal_naive"):
-            point = forecast_with(method, history, wide, groups, DEV_MONTHS - 1)
+        row_index = list(wide.index).index(series)
+        for method in holdout_methods + (["sarima"] if series in sarima_series else []):
+            if method == "lightgbm":
+                point = lgb_holdout[row_index]
+                model_bounds = None
+            elif method == "sarima":
+                fit = sarima_forecast(history)
+                point = np.asarray(fit["point"], dtype=float)
+                model_bounds = (fit["lower"], fit["upper"])
+            else:
+                point = forecast_with(method, history, wide, groups, DEV_MONTHS - 1)
+                model_bounds = None
             for h in range(HORIZON):
                 low = high = np.nan
-                if method == champion:
-                    low = point[h] + quant.loc[h + 1, "q_low"] * level
-                    high = point[h] + quant.loc[h + 1, "q_high"] * level
+                q = quantiles.get(method)
+                if model_bounds is not None and model_bounds[0] is not None:
+                    low, high = float(model_bounds[0][h]), float(model_bounds[1][h])
+                elif q is not None:
+                    # rel_error is forecast - actual, so solving for the actual puts the high error
+                    # quantile on the lower bound and the low quantile on the upper bound.
+                    low = point[h] - q.loc[h + 1, "q_high"] * level
+                    high = point[h] - q.loc[h + 1, "q_low"] * level
                 rows.append(
                     {
                         "method": method, "series": series,
@@ -97,7 +128,8 @@ def main() -> None:
                         "actual": actual[h], "forecast": point[h],
                         "lower": low, "upper": high,
                         "abs_error": abs(point[h] - actual[h]),
-                        "inside": bool(low <= actual[h] <= high) if method == champion else np.nan,
+                        "inside": bool(low <= actual[h] <= high)
+                        if (np.isfinite(low) and np.isfinite(high)) else np.nan,
                         "limited_history": limited,
                     }
                 )
@@ -115,7 +147,7 @@ def main() -> None:
                 "smape": smape(g["actual"].to_numpy(), g["forecast"].to_numpy()),
                 "coverage": float(inside.mean()) if len(inside) else np.nan,
                 "mean_width": float((g["upper"] - g["lower"]).dropna().mean())
-                if method == champion else np.nan,
+                if g["upper"].notna().any() else np.nan,
                 "interval_level": INTERVAL_LEVEL,
             }
         )
@@ -126,23 +158,23 @@ def main() -> None:
                                                                       
     intervals = pd.read_csv(OUT_DIR / "interval_evaluation.csv")
     intervals = intervals[intervals["window"] != "holdout"]
+    # Every method with bounds is reported on the holdout, not only the champion, so the comparison
+    # of coverage and width is like for like.
+    holdout_rows = []
+    for row in holdout_summary.itertuples():
+        if not np.isfinite(getattr(row, "mean_width")):
+            continue
+        holdout_rows.append({
+            "method": row.method, "window": "holdout", "n": int(row.n_months),
+            "coverage": row.coverage, "mean_width": row.mean_width,
+            "mean_width_rel": row.mean_width / max(holdout["actual"].mean(), 1e-9),
+            "interval_level": INTERVAL_LEVEL,
+        })
     champ_row = holdout_summary[holdout_summary["method"] == champion].iloc[0]
     intervals = pd.concat(
         [
             intervals,
-            pd.DataFrame(
-                [
-                    {
-                        "method": champion, "window": "holdout",
-                        "n": int(champ_row["n_months"]),
-                        "coverage": champ_row["coverage"],
-                        "mean_width": champ_row["mean_width"],
-                        "mean_width_rel": champ_row["mean_width"]
-                        / max(holdout["actual"].mean(), 1e-9),
-                        "interval_level": INTERVAL_LEVEL,
-                    }
-                ]
-            ),
+            pd.DataFrame(holdout_rows),
         ],
         ignore_index=True,
     )
@@ -167,8 +199,8 @@ def main() -> None:
                     "group": groups.get(series, "unknown"),
                     "month": future_columns[h], "h": h + 1,
                     "forecast": float(point[h]),
-                    "lower": float(max(0.0, point[h] + quant.loc[h + 1, "q_low"] * level)),
-                    "upper": float(point[h] + quant.loc[h + 1, "q_high"] * level),
+                    "lower": float(max(0.0, point[h] - quant.loc[h + 1, "q_high"] * level)),
+                    "upper": float(point[h] - quant.loc[h + 1, "q_low"] * level),
                     "method": champion,
                     "limited_history": limited,
                     "method_note": variant,

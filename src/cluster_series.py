@@ -131,6 +131,10 @@ def main() -> None:
     out.to_csv(OUT_DIR / "series_groups.csv")
     table.to_csv(OUT_DIR / "cluster_selection.csv", index=False)
     prof.to_csv(OUT_DIR / "cluster_profiles.csv")
+    pd.DataFrame([{"chosen_k": best_k, "stability_ari": ari,
+                   "n_subsamples": N_BOOTSTRAP_STABILITY,
+                   "max_silhouette": float(table["silhouette"].max())}]).to_csv(
+        OUT_DIR / "cluster_stability.csv", index=False)
 
     print(f"chosen k={best_k} (silhouette {table['silhouette'].max():.3f}), "
           f"stability ARI {ari:.3f} over {N_BOOTSTRAP_STABILITY} subsamples")
