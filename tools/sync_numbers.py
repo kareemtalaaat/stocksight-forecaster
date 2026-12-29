@@ -85,6 +85,28 @@ def holdout_table() -> str:
     ])
 
 
+def method_table() -> str:
+    """The five-method development comparison, compact, for the two-page report."""
+    metrics = pd.read_csv(OUT / "backtest_metrics.csv")
+    overall = metrics[metrics["level"] == "method_overall"]
+    names = {"holt_winters": "Holt-Winters", "lightgbm": "LightGBM", "sarima": "SARIMA",
+             "seasonal_naive": "Seasonal naive", "naive": "Naive"}
+    order = ["holt_winters", "lightgbm", "sarima", "seasonal_naive", "naive"]
+    lines = ["| Method | Series scored | MAE | sMAPE | Bias | MAE ratio to seasonal naive |",
+             "| --- | --- | --- | --- | --- | --- |"]
+    for method in order:
+        row = overall[overall["method"] == method]
+        if row.empty:
+            continue
+        row = row.iloc[0]
+        name = names[method]
+        if method == "holt_winters":
+            name = f"**{name}**"
+        lines.append(f"| {name} | {int(row['n_series'])} | {fmt(row['mae'])} | {fmt(row['smape'])} | "
+                     f"{row['bias']:+.2f} | {row['mae_ratio_to_seasonal_naive']:.3f} |")
+    return "\n".join(lines)
+
+
 def group_table() -> str:
     metrics = pd.read_csv(OUT / "backtest_metrics.csv")
     profiles = pd.read_csv(OUT / "cluster_profiles.csv")
@@ -320,6 +342,7 @@ def replace_text(text: str, marker: str, block: str, where: str) -> str:
 def main() -> None:
     blocks = {
         "BACKTEST_TABLE": backtest_table(),
+        "METHOD_TABLE": method_table(),
         "INTERVAL_TABLE": interval_table(),
         "GROUP_TABLE": group_table(),
         "RESIDUAL_TABLE": residual_table(),
@@ -331,9 +354,9 @@ def main() -> None:
     values = tokens()
     changed = []
     for path, markers in ((README, ["BACKTEST_TABLE", "INTERVAL_TABLE", "GROUP_TABLE", "HOLDOUT_DETAIL_TABLE",
-                                    "RESIDUAL_TABLE", "RESIDUAL_SUMMARY_TABLE", "SAMPLE_TABLE"]),
-                          (REPORT, ["HOLDOUT_TABLE", "GROUP_GAIN_TABLE", "RESIDUAL_SUMMARY_TABLE",
-                                    "SAMPLE_TABLE"])):
+                                    "RESIDUAL_TABLE", "RESIDUAL_SUMMARY_TABLE"]),
+                          (REPORT, ["METHOD_TABLE", "HOLDOUT_TABLE", "GROUP_GAIN_TABLE", "RESIDUAL_SUMMARY_TABLE",
+                                    ])):
         current = path.read_text(encoding="utf-8")
         updated = current
         for marker in markers:
