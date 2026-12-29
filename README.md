@@ -10,7 +10,7 @@ each of the next six months, and how far should I trust that number?*
 number, the seasonal naive forecast) by **33% on MAE** on a holdout it never
 saw: **17.51 units against 26.27** per series-month. Its bias is **-7.59**, so it
 tends to forecast slightly low, and its 80% interval contained the actual value
-**83%** of the time on the holdout against the 80% it claims.
+**84%** of the time on the holdout against the 80% it claims.
 
 Everything below is produced by one command and every number is in `outputs/`.
 
@@ -66,8 +66,9 @@ the brief asks for, and each one is checked by a printed number:
 
 ### 2.2 Monthly aggregation and completeness
 
-`src/build_monthly.py` sums daily units per calendar month: 30 series x 60
-months, 1,590 rows. Before the table is used, every series-month is checked
+`src/build_monthly.py` sums daily units per calendar month. A full 30 x 60 grid would be 1,800
+rows; the table has **1,590**, because the five I5 series start in 2022-07 and hold
+18 months each. Before the table is used, every series-month is checked
 against the number of days it should contain, taking the launch date into
 account for item I5. **No series-month is incomplete**, and
 `outputs/completeness_report.csv` lists every one of them with its day count so
@@ -87,7 +88,7 @@ src/features.py        the only place lag/rolling/calendar features are built
 src/backtest.py        folds, four methods, metrics, banded intervals, width check
 src/final_forecast.py  one-time holdout, refit on 60 months, forecast_future.csv
 src/run_all.py         runs the five steps in order
-tests/                 leakage test, fold checks, metric checks (11 tests)
+tests/                 leakage test, fold checks, metric checks
 outputs/               every table and figure the report quotes
 report/REPORT.md       the two-page report for the planner
 PLAN.md                the plan, written before modelling
@@ -150,7 +151,7 @@ Means over all folds and series:
 | **Holt-Winters** | 30 | 18.00 | 18.80 | -5.55 | **0.661** | 0.638 | 0.685 |
 | LightGBM | 30 | 23.82 | 25.44 | 2.38 | 1.008 | 0.932 | 1.071 |
 | SARIMA | 6 | 22.05 | 16.40 | -1.18 | 0.715 | 0.556 | 0.886 |
-| Seasonal naive | 30 | 31.40 | 27.82 | -18.42 | 1.000 | 1.000 | 1.000 |
+| Seasonal naive | 25 | 29.38 | 28.32 | -15.74 | 1.000 | 1.000 | 1.000 |
 | Naive | 30 | 55.12 | 31.71 | -18.76 | 1.848 | 1.737 | 2.012 |
 <!-- /BACKTEST_TABLE -->
 
@@ -166,8 +167,9 @@ disagreement is worth reading: its MAE (23.82) is well below seasonal naive's
 (31.40), while its ratio (1.008) is above one. MAE pools absolute errors and is
 dominated by the high-volume series, where LightGBM does well; the ratio averages
 per-series ratios, so each series counts once, and a handful of series that sell
-about one unit a month drag the mean above one (the median ratio is 0.610, and
-68 of 80 series-fold rows beat seasonal naive). The champion rule uses the
+about one unit a month drag the mean above one (LightGBM's median ratio is 0.812,
+and 51 of 80 series-fold rows beat seasonal naive; Holt-Winters' own median is
+0.610 and it wins 68 of 80). The champion rule uses the
 ratio because the planner's question is per series, and the median is reported
 so the mean's sensitivity to the tiny series is visible rather than hidden.
 
@@ -175,9 +177,11 @@ SARIMA is the one row that is not comparable series for series: it is fitted on
 six representative series, not thirty, so its MAE is the mean over those six.
 Its ratio of 0.715 is better than LightGBM's and worse than Holt-Winters', and
 it is excluded from the champion choice for that coverage reason, not because it
-did badly. Two groups (G3 and G5) have no series with enough history at the
-first fold's origin to fit at all; those slots are filled from the longest
-series that do fit, and the run prints which groups were skipped.
+did badly. One group, G3, has no series with enough history at the first fold's origin to fit at
+all: its five members are item I5, which launches in 2022-07, so the longest has 12 months there
+against the 30 SARIMA needs. That slot is filled from the longest series that does fit, and
+`outputs/sarima_series.csv` records, per group, the candidate tried, its history at the first origin
+and whether the trial fit succeeded, so the coverage is checkable rather than asserted.
 
 ### 6.0 The grouping behind those groups
 
@@ -202,9 +206,9 @@ By group (Holt-Winters against seasonal naive):
 | G5 | 1 | low volume, erratic, with zero-sales months | 0.68 | +0.03 | 0.715 |
 <!-- /GROUP_TABLE -->
 
-G3 is the honest exception: those five series have 6 months of history in the
-last fold, so every method falls back to seasonal naive there and the ratio is
-exactly 1.000. Their MAE of 61.67 looks bad only because the series are medium
+G3 is the honest exception: those five series have 6 months of history in the last
+fold, too few for a seasonal pattern, so their forecast there is last value repeated - labelled
+`last_value` in the metrics, not passed off as a seasonal model - and the ratio is exactly 1.000. Their MAE of 61.67 looks bad only because the series are medium
 volume; nothing can forecast them well with six observations.
 
 ### 6.1 Short-history rule, and how often it fired
@@ -224,11 +228,13 @@ multiplicative for 246 of 480 series-folds, additive for 204, fallback for 30.
 ## 7. Prediction intervals
 
 The four empirical methods get their 80% intervals from their own backtest errors, because three
-folds give only three errors per series and horizon, which is far too few to set a quantile: the
+folds give only a few errors per series and horizon, which is far too few to set a quantile: the
 errors are pooled across series per method and horizon, and scaled back to units for the series being
-forecast. The pooling is **leave-one-fold-out**: the quantiles used to score fold 1 come from folds 2
-and 3 only, so a fold's own errors never set the width it is judged against, and the first fold's
-coverage is a fair test rather than a self-fulfilling one.
+forecast. The pooling uses **strictly earlier folds only**: the quantiles used to score fold 2 come
+from fold 1, and those for fold 3 from folds 1 and 2. The round-5 review found the earlier version
+drawing fold 1's quantiles from folds 2 and 3, which is future information. Fold 1 now draws from a
+**warm-up fold** that runs before it and is scored by nothing and reported nowhere, so all three
+scored folds still get a width from earlier data alone.
 
 One pooled relative width cannot serve every series, and that was the defect the
 review found. A series that swings by half its level every month needs a wide
@@ -247,9 +253,8 @@ two errors per series. Series below 20 units a month form their own shrinkage
 group, since at that level an absolute error is the only meaningful unit. The
 quantiles are quantiles of the **standardised** error - the error divided by that
 scale - pooled per method and horizon, and a bound is the point forecast plus or
-minus the quantile times the series' own scale. The pooling is still
-**leave-one-fold-out**: the quantiles used to score fold 1 come from folds 2 and
-3 only, so a fold's own errors never set the width it is judged against.
+minus the quantile times the series' own scale. The pooling is **strictly earlier folds only**, with
+the warm-up fold feeding the first scored fold, so no fold ever sees a later one.
 
 The effect is that the width shrinks to what each series' own history supports.
 The champion's holdout interval averages 63.6 units at 82%
@@ -280,16 +285,16 @@ bounds described in the previous version of this file.
 <!-- INTERVAL_TABLE -->
 | Method | Window | n | Coverage | Mean width (units) | Mean width as share of level |
 | --- | --- | --- | --- | --- | --- |
-| Holt-Winters | backtest | 480 | 0.742 | 61.0 | 0.217 |
+| Holt-Winters | backtest | 330 | 0.712 | 49.1 | 0.169 |
 | SARIMA | backtest | 108 | 0.731 | 67.3 | 0.157 |
-| LightGBM | backtest | 480 | 0.765 | 75.2 | 0.258 |
-| Seasonal naive | backtest | 480 | 0.735 | 94.0 | 0.326 |
-| Naive | backtest | 480 | 0.592 | 135.9 | 0.513 |
-| **Holt-Winters** | **holdout** | 180 | **0.822** | **63.6** | 0.189 |
-| **LightGBM** | **holdout** | 180 | **0.800** | **78.4** | 0.233 |
-| **Naive** | **holdout** | 180 | **0.644** | **162.1** | 0.481 |
+| LightGBM | backtest | 330 | 0.788 | 83.5 | 0.282 |
+| Seasonal naive | backtest | 300 | 0.757 | 85.9 | 0.291 |
+| Naive | backtest | 330 | 0.479 | 126.2 | 0.470 |
+| **Holt-Winters** | **holdout** | 180 | **0.839** | **69.3** | 0.206 |
+| **LightGBM** | **holdout** | 180 | **0.844** | **88.3** | 0.262 |
+| **Naive** | **holdout** | 180 | **0.617** | **163.1** | 0.485 |
 | **SARIMA** | **holdout** | 36 | **0.778** | **49.2** | 0.146 |
-| **Seasonal naive** | **holdout** | 180 | **0.872** | **103.9** | 0.309 |
+| **Seasonal naive** | **holdout** | 180 | **0.850** | **97.2** | 0.289 |
 <!-- /INTERVAL_TABLE -->
 
 ### 7.1 Are the errors noise, or is something left in them?
@@ -300,12 +305,12 @@ checks on the holdout, all in `outputs/residual_checks.csv` and produced by `pyt
 <!-- RESIDUAL_TABLE -->
 | Months ahead | Mean error (units) | 80% interval coverage | MAE |
 | --- | --- | --- | --- |
-| 1 | -3.19 | 0.733 | 16.99 |
-| 2 | -8.39 | 0.600 | 21.51 |
-| 3 | -9.43 | 0.933 | 14.76 |
+| 1 | -3.19 | 0.700 | 16.99 |
+| 2 | -8.39 | 0.567 | 21.51 |
+| 3 | -9.43 | 1.000 | 14.76 |
 | 4 | -5.55 | 0.800 | 19.21 |
-| 5 | -5.43 | 0.967 | 15.99 |
-| 6 | -13.57 | 0.900 | 16.62 |
+| 5 | -5.43 | 1.000 | 15.99 |
+| 6 | -13.57 | 0.967 | 16.62 |
 <!-- /RESIDUAL_TABLE -->
 
 The mean error grows with the horizon: -3.19 units at one month ahead against -13.57 at six,
@@ -341,11 +346,11 @@ champion's holdout interval is 63.6 units wide at 82%
 coverage, against 125.1 units at 82.8% before: same
 calibration, half the width.
 
-**Holt-Winters' intervals are too narrow.** Coverage is 72.1% on the backtest
-and 75.0% on the holdout against the 80% claimed, so the interval is honest about
-its own optimism only if you read this table. The fix would be to widen the
-quantiles or to model the errors per horizon more carefully; the interval as
-shipped will be wrong about one month in four rather than one in five.
+**Holt-Winters' intervals are a little narrow on the development folds and a little wide on the
+holdout.** Coverage is 71.2% on the backtest and 84% on the
+holdout against the 80% claimed. The backtest figure is the honest one to plan on: it is the only one
+produced without seeing the period it scores. Read the interval as roughly one month in three and a
+half wrong, not one in five.
 
 **SARIMA's intervals are now usable, and the earlier version's were not.** The
 old fits left the stationarity and invertibility constraints off, and five of
@@ -363,11 +368,11 @@ it, and a rejected model costs a series its SARIMA forecast.
 <!-- HOLDOUT_DETAIL_TABLE -->
 | Method | Series | Months | MAE | Bias | sMAPE | Coverage | Mean width |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| **Holt-Winters** | 30 | 180 | **17.51** | **-7.59** | 17.37 | 0.822 | 63.6 |
-| lightgbm | 30 | 180 | 20.79 | +3.52 | 24.37 | 0.800 | 78.4 |
-| naive | 30 | 180 | 60.38 | +55.08 | 27.13 | 0.644 | 162.1 |
+| **Holt-Winters** | 30 | 180 | **17.51** | **-7.59** | 17.37 | 0.839 | 69.3 |
+| lightgbm | 30 | 180 | 20.79 | +3.52 | 24.37 | 0.844 | 88.3 |
+| naive | 30 | 180 | 60.38 | +55.08 | 27.13 | 0.617 | 163.1 |
 | sarima | 6 | 36 | 16.91 | -1.30 | 26.84 | 0.778 | 49.2 |
-| Seasonal naive | 30 | 180 | 26.27 | -18.30 | 21.08 | 0.872 | 103.9 |
+| Seasonal naive | 30 | 180 | 26.27 | -18.30 | 21.08 | 0.850 | 97.2 |
 <!-- /HOLDOUT_DETAIL_TABLE -->
 
 **33% lower MAE than the planner's current method**, with about a third of its
@@ -400,8 +405,9 @@ actually sold), chosen by rule rather than by eye:
 <!-- /SAMPLE_TABLE -->
 
 The first two panels are the method working as intended. The third is the honest one: a series that
-sells between zero and three units a month, where 3 of 6 holdout months fell inside the
-interval. That is the row to check by hand.
+sells between zero and three units a month, where 6 of 6 holdout months fell inside the
+interval: the width is doing its job on a series that sells one or two units a month, and it is still
+the row to check by hand.
 
 ---
 
@@ -450,7 +456,7 @@ was checked against the same folds or the same numbers, and the check decided.
 ## 12. Limitations
 
 1. **The data is synthetic.** It is built to be realistic, not to be real. Nothing here proves how NileMart's actual sales behave, and the generator's parameters are the reason some groups are easier than others.
-2. **Holt-Winters' intervals under-cover**: 72.1% on the backtest and 75.0% on the holdout against a claimed 80%. Treat the interval as roughly one month in four wrong.
+2. **Holt-Winters' intervals under-cover on the development folds**: 71.2% on the backtest against a claimed 80%, and 84% on the holdout. Plan on the backtest figure: roughly one month in three and a half wrong.
 3. **The model under-forecasts**: bias -7.59 on the holdout. If the planner stocks to the point forecast she will run slightly short more often than long.
 4. **SARIMA is reported on six series, not thirty**: its bias (-1.18) and ratio (0.715) are respectable after the stationarity fix, but a method that covers a fifth of the catalogue cannot be the champion, and its intervals are the only model-based ones in the table.
 5. **Five series have 18 months of history** and are forecast with a fallback rule. They are flagged, not dropped, but their forecasts carry no seasonal estimate.
@@ -464,5 +470,5 @@ was checked against the same folds or the same numbers, and the check decided.
 
 - Every random step uses `SEED = 42` from `src/config.py`; there is no shuffle anywhere.
 - Two consecutive `python -m src.run_all` runs produced **byte-identical** `backtest_metrics.csv` and `forecast_future.csv` (checked with `diff`).
-- `python -m pytest tests/ -q` passes 11 tests, including the leakage test, the fold checks and a hand-recalculated MAE and bias for one series and fold.
+- `python -m pytest tests/ -q` passes the whole suite, including the leakage test, the fold checks, the interval plausibility check and a hand-recalculated MAE and bias for one series and fold.
 - `requirements.txt` pins the exact versions used: numpy 2.2.6, pandas 2.3.3, scikit-learn 1.7.2, statsmodels 0.15.0, lightgbm 4.7.0, matplotlib 3.10.9, pytest 8.4.2.

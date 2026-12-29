@@ -248,6 +248,8 @@ def tokens() -> dict[str, str]:
     lgb = metrics[(metrics["level"] == "method_overall") & (metrics["method"] == "lightgbm")].iloc[0]
     per_series = metrics[metrics["level"] == "series"]
     hw_series = per_series[per_series["method"] == "holt_winters"]
+    lgb_series = per_series[per_series["method"] == "lightgbm"]
+    hw_int_backtest = bt.iloc[0]
     res = pd.read_csv(OUT / "residual_checks.csv")
 
     def res_value(check: str, method: str = "holt_winters") -> float:
@@ -272,6 +274,14 @@ def tokens() -> dict[str, str]:
     before = pd.read_csv(OUT / "interval_baseline_round3.csv")
     lgb_hold = intervals[(intervals["window"] == "holdout") & (intervals["method"] == "lightgbm")].iloc[0]
     hw_before = before[(before["method"] == "holt_winters")].iloc[0]
+    monthly = pd.read_csv(OUT.parent / "data" / "monthly.csv")
+    i5_months = int(monthly[monthly["item"] == "I5"].groupby("series")["month"].count().max())
+    g3_row = per_series[(per_series["method"] == "holt_winters") & (per_series["series"] == "S1-I5")]
+    g3_months = int(metrics[(metrics["level"] == "series") & (metrics["series"] == "S1-I5")
+                            & (metrics["fold"] == 3)]["n_months"].max())
+    sample_rows = pd.read_csv(OUT / "sample_series.csv")
+    s5_inside = int(sample_rows[sample_rows["series"] == "S5-I6"]["holdout_months_inside_interval"].iloc[0])
+    monthly_rows = len(monthly)
     lgb_before = before[(before["method"] == "lightgbm")].iloc[0]
     high = plaus[plaus["volume_band"] == "high"]
     lgb_h2_high = plaus[(plaus["method"] == "lightgbm") & (plaus["h"] == 2)
@@ -303,6 +313,17 @@ def tokens() -> dict[str, str]:
         "smape_lgb": fmt(lgb["smape"], 1),
         "median_ratio": f"{hw_series['mae_ratio_to_seasonal_naive'].median():.3f}",
         "rows_beating_sn": f"{int((hw_series['mae_ratio_to_seasonal_naive'] < 1).sum())} of {len(hw_series)}",
+        "median_ratio_lgb": f"{lgb_series['mae_ratio_to_seasonal_naive'].median():.3f}",
+        "rows_beating_sn_lgb": f"{int((lgb_series['mae_ratio_to_seasonal_naive'] < 1).sum())} of {len(lgb_series)}",
+        "monthly_rows": f"{monthly_rows:,}",
+        "i5_months": str(i5_months),
+        "g3_months": str(g3_months),
+        "s5_inside": str(s5_inside),
+        "cov_hw_backtest_pct": f"{100 * hw_int_backtest['coverage']:.1f}%",
+        "median_ratio_lgb": f"{lgb_series['mae_ratio_to_seasonal_naive'].median():.3f}",
+        "rows_beating_sn_lgb": (f"{int((lgb_series['mae_ratio_to_seasonal_naive'] < 1).sum())} "
+                                f"of {len(lgb_series)}"),
+        "cov_hw_backtest_pct": f"{100 * hw_int_backtest['coverage']:.1f}%",
         "mae_sarima": fmt(sarima["mae"]),
         "bias_sarima": f"{sarima['bias']:+.2f}",
         "ratio_sarima": f"{sarima['mae_ratio_to_seasonal_naive']:.3f}",
@@ -377,6 +398,17 @@ def main() -> None:
         "GROUP_GAIN_TABLE": group_gain_table(),
     }
     values = tokens()
+    # The documents carry numbers, not tokens, so a pipeline re-run can leave a stale number behind
+    # with nothing to notice it. This snapshot is what --check compares against.
+    import json
+    snapshot = OUT / "token_values.json"
+    if args.check and snapshot.exists():
+        old_values = json.loads(snapshot.read_text())
+        drifted = [f"{k}: documents carry {old_values.get(k)!r}, outputs now give {v!r}"
+                   for k, v in values.items() if old_values.get(k) != v]
+        if drifted:
+            print("numbers changed since the last sync:\n  " + "\n  ".join(drifted))
+            sys.exit(1)
     changed = []
     for path, markers in ((README, ["BACKTEST_TABLE", "INTERVAL_TABLE", "GROUP_TABLE", "HOLDOUT_DETAIL_TABLE",
                                     "RESIDUAL_TABLE", "RESIDUAL_SUMMARY_TABLE"]),
@@ -394,6 +426,8 @@ def main() -> None:
     if args.check and changed:
         print("stale numbers in: " + ", ".join(changed))
         sys.exit(1)
+    if not args.check:
+        snapshot.write_text(json.dumps(values, indent=1, sort_keys=True))
     print("every table and every {{token}} matches outputs/" if args.check
           else "tables and tokens rebuilt from outputs/")
     if not args.check:

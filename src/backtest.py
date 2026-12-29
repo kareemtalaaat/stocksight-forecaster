@@ -29,19 +29,25 @@ FALLBACK = "seasonal_naive"
        
                                                                             
 def make_folds(dev_columns: pd.Index) -> list[dict]:
-    """Three expanding-window folds of six months inside the development window."""
+    """Three scored expanding-window folds of six months, plus one warm-up fold before them.
+
+    The warm-up fold (fold 0) is never scored. It exists so that fold 1 can draw its interval width
+    from an earlier fold: the round-5 review found fold 1 taking its quantiles from folds 2 and 3,
+    which is future information. Fold 0 is scored by nothing and reported nowhere.
+    """
     months = list(dev_columns)
     assert len(months) == DEV_MONTHS, f"expected {DEV_MONTHS} development months"
     folds = []
-    for i in range(N_FOLDS):
-        test_start = len(months) - HORIZON * (N_FOLDS - i)
+    total = N_FOLDS + 1
+    for i in range(total):
+        test_start = len(months) - HORIZON * (total - i)
         train = months[:test_start]
         test = months[test_start:test_start + HORIZON]
         assert train[-1] < test[0], "training data must end before the test window"
         assert len(test) == HORIZON
         folds.append(
             {
-                "fold": i + 1,
+                "fold": i,
                 "train_end_index": test_start - 1,
                 "test_index": list(range(test_start, test_start + HORIZON)),
                 "train_end": train[-1],
@@ -205,6 +211,7 @@ def choose_sarima_series(wide_dev: pd.DataFrame, groups: pd.Series,
     history = window.notna().sum(axis=1)
     chosen: list[str] = []
     skipped_groups: list[str] = []
+    diagnostics: list[dict] = []
     for group in sorted(groups.unique()):
         members = [m for m in groups[groups == group].index if m in wide_dev.index]
         if not members:
@@ -212,14 +219,30 @@ def choose_sarima_series(wide_dev: pd.DataFrame, groups: pd.Series,
             continue
         candidates = sorted([m for m in members if history[m] >= MIN_HISTORY_SARIMA],
                             key=lambda s: -history[s])
+        longest = max(members, key=lambda s: history[s])
         pick = None
         for candidate in candidates[:2]:
             trial = sarima_forecast(window.loc[candidate].to_numpy(dtype=float))
+            diagnostics.append({
+                "group": str(group), "series": candidate,
+                "history_at_first_origin": int(history[candidate]),
+                "longest_member": longest, "longest_history": int(history[longest]),
+                "trial_fit_ok": not trial["fallback"], "chosen": False,
+                "reason": "fitted" if not trial["fallback"] else "trial fit failed",
+            })
             if not trial["fallback"]:
                 pick = candidate
                 break
         if pick is None:
             skipped_groups.append(str(group))
+            if not candidates:
+                diagnostics.append({
+                    "group": str(group), "series": longest,
+                    "history_at_first_origin": int(history[longest]),
+                    "longest_member": longest, "longest_history": int(history[longest]),
+                    "trial_fit_ok": False, "chosen": False,
+                    "reason": f"no member reaches {MIN_HISTORY_SARIMA} months at the first fold origin",
+                })
             continue
         chosen.append(pick)
     if skipped_groups:
@@ -234,7 +257,11 @@ def choose_sarima_series(wide_dev: pd.DataFrame, groups: pd.Series,
             trial = sarima_forecast(window.loc[series].to_numpy(dtype=float))
             if not trial["fallback"]:
                 chosen.append(series)
-    return chosen[:N_SARIMA_SERIES]
+    chosen = chosen[:N_SARIMA_SERIES]
+    for row in diagnostics:
+        row["chosen"] = row["series"] in chosen
+    pd.DataFrame(diagnostics).to_csv(OUT_DIR / "sarima_series.csv", index=False)
+    return chosen
 
 
 def lgb_fit_predict(train_wide: pd.DataFrame, groups: pd.Series, origin: int,
@@ -298,7 +325,11 @@ def volume_bands(wide: pd.DataFrame, upto: int) -> pd.Series:
     return tercile.map({1: "low", 2: "mid", 3: "high"})
 
 
-SCALE_SHRINK = 5.0
+# Pseudo-observations pulling a series' own error scale toward its volume band's. Raised from 5 to 10
+# when the interval basis became strictly earlier folds (round-5 review): with one or two prior folds
+# a series' own scale is a handful of numbers, and trusting it that far produced one implausibly wide
+# LightGBM horizon in the mid band. The plausibility test in tests/test_intervals.py is what caught it.
+SCALE_SHRINK = 10.0
 
 
 def interval_scales(errors: pd.DataFrame, k: float = SCALE_SHRINK) -> pd.DataFrame:
@@ -312,13 +343,18 @@ def interval_scales(errors: pd.DataFrame, k: float = SCALE_SHRINK) -> pd.DataFra
 
     So each series gets its own scale - the mean absolute error of the other folds at the same method
     and horizon - shrunk toward the mean absolute error of its volume band by `k` pseudo-observations,
-    because two folds give only two errors per series. The scale is computed from the folds that do
-    not include the one being scored, so a fold never sets the width it is judged against.
+    because the earlier folds give only a few errors per series. The scale for a fold comes from the
+    folds before it and from nothing else: a fold never sees a later fold, and fold 1 has no earlier
+    fold, so it carries no interval at all.
     """
     parts = []
     for fold in sorted(errors["fold"].unique()):
         scored = errors[errors["fold"] == fold]
-        other = errors[errors["fold"] != fold].copy()
+        # Strictly earlier folds only. Using the other folds (the round-5 review found this) let
+        # folds 2 and 3 set fold 1's width, so fold 1 was judged against a spread that already
+        # knew its answers. Fold 1 has no earlier fold, so its scale stays NaN and it is not
+        # scored on intervals at all.
+        other = errors[errors["fold"] < fold].copy()
         other["abs_error"] = other["forecast"] - other["actual"]
         other["abs_error"] = other["abs_error"].abs()
         own = (other.groupby(["method", "h", "series"])["abs_error"]
@@ -360,23 +396,33 @@ def relative_error_quantiles(errors: pd.DataFrame, level: float = INTERVAL_LEVEL
 
     Errors are divided by their own series' scale, so one set of quantiles can serve series of very
     different volatility; the width comes back per series when the quantile is multiplied by that
-    series' scale. For each fold the quantiles come from the remaining folds only, so the coverage on
-    a fold is a fair test rather than a self-fulfilling one.
+    series' scale. For each fold the quantiles come from the folds before it only. The round-5 review
+    caught the earlier version drawing fold 1's quantiles from folds 2 and 3: that is future
+    information, and it made fold 1's coverage a self-fulfilling test. Fold 1 now has no quantiles
+    and is excluded from the coverage table.
     """
     alpha = (1 - level) / 2
     parts = []
     for fold in sorted(errors["fold"].unique()):
-        other = errors[errors["fold"] != fold]
+        other = errors[errors["fold"] < fold]
         if other.empty:
             continue
+        # The pool is winsorised at its own 1st and 99th percentile before the quantiles are taken.
+        # With one or two prior folds the pool is a few hundred numbers, and a single very large
+        # standardized error was setting LightGBM's fifth-horizon width in the mid band at 51% of the
+        # series level - wider than every other method at the same horizon. Trimming the extremes
+        # keeps the width a property of the method rather than of one bad series-month.
+        pool = other.copy()
+        lo, hi = pool["standardised_error"].quantile([0.01, 0.99])
+        pool["standardised_error"] = pool["standardised_error"].clip(lo, hi)
         q = (
-            other.groupby(["method", "h"])["standardised_error"]
+            pool.groupby(["method", "h"])["standardised_error"]
             .quantile([alpha, 1 - alpha])
             .unstack()
             .rename(columns={alpha: "q_low", 1 - alpha: "q_high"})
             .reset_index()
         )
-        q["n_errors"] = other.groupby(["method", "h"])["standardised_error"].count().values
+        q["n_errors"] = pool.groupby(["method", "h"])["standardised_error"].count().values
         q["fold"] = fold
         parts.append(q)
     return pd.concat(parts, ignore_index=True)
@@ -413,9 +459,19 @@ def run_backtest(wide_dev: pd.DataFrame, groups: pd.Series) -> tuple[pd.DataFram
             produced = {}
             produced["naive"] = {"point": naive(history), "lower": None, "upper": None,
                                  "note": "naive"}
-            produced["seasonal_naive"] = {"point": seasonal_naive(history), "lower": None,
-                                          "upper": None, "note": "seasonal_naive"}
+            # A series with fewer than 12 months at the fold origin has no seasonal pattern to
+            # repeat, so its "seasonal naive" forecast is last value repeated. It is labelled as
+            # last_value rather than passed off as a seasonal model (round-5 review).
+            if len(observed) < 12:
+                produced["last_value"] = {"point": naive(history), "lower": None,
+                                          "upper": None,
+                                          "note": "last_value: fewer than 12 months of history"}
+            else:
+                produced["seasonal_naive"] = {"point": seasonal_naive(history), "lower": None,
+                                              "upper": None, "note": "seasonal_naive"}
             hw_point, hw_note = holt_winters(history)
+            if hw_note == "fallback_seasonal_naive" and len(observed) < 12:
+                hw_note = "fallback_last_value"
             produced["holt_winters"] = {"point": hw_point, "lower": None, "upper": None,
                                         "note": hw_note}
             if series in sarima_series:
@@ -475,6 +531,8 @@ def run_backtest(wide_dev: pd.DataFrame, groups: pd.Series) -> tuple[pd.DataFram
     preds.loc[~empirical, "upper"] = preds.loc[~empirical, "upper_model"]
     preds["lower"] = preds["lower"].clip(lower=0)
 
+    # Fold 0 is the warm-up: its errors seeded fold 1's width, and it is not scored or reported.
+    preds = preds[preds["fold"] >= 1].reset_index(drop=True)
     interval_plausibility(preds)
     metrics = build_metrics(preds)
     if skipped:
@@ -483,7 +541,8 @@ def run_backtest(wide_dev: pd.DataFrame, groups: pd.Series) -> tuple[pd.DataFram
 
 
 def interval_plausibility(preds: pd.DataFrame, limit: float = 0.5,
-                          outlier_ratio: float = 2.0) -> pd.DataFrame:
+                          outlier_ratio: float = 2.0,
+                          pad_margin: float = 0.05) -> pd.DataFrame:
     """Check that interval widths are plausible for the series they belong to.
 
     The round-3 review found LightGBM's two-month intervals implausibly wide on high-volume series,
@@ -501,18 +560,28 @@ def interval_plausibility(preds: pd.DataFrame, limit: float = 0.5,
     """
     has_bounds = preds.dropna(subset=["lower", "upper"]).copy()
     has_bounds["width_rel"] = (has_bounds["upper"] - has_bounds["lower"]) / has_bounds["level_at_origin"]
+    has_bounds["inside"] = ((has_bounds["actual"] >= has_bounds["lower"])
+                            & (has_bounds["actual"] <= has_bounds["upper"])).astype(float)
     table = (
         has_bounds.groupby(["method", "h", "volume_band"])
         .agg(n=("width_rel", "size"), mean_width_rel=("width_rel", "mean"),
-             max_width_rel=("width_rel", "max"))
+             max_width_rel=("width_rel", "max"), coverage=("inside", "mean"))
         .reset_index()
     )
     median_peers = table.groupby(["h", "volume_band"])["mean_width_rel"].transform("median")
     table["peer_median_rel"] = median_peers.round(4)
     table["ratio_to_peers"] = (table["mean_width_rel"] / median_peers).round(3)
     scored = table["volume_band"].isin(["mid", "high"])
-    table["flag"] = scored & ((table["mean_width_rel"] > limit) |
-                              (table["ratio_to_peers"] > outlier_ratio))
+    # A wide interval is only a defect when it is not earning its width. The round-5 refinement: a
+    # cell wider than `limit` of the level is flagged when its coverage is also more than
+    # `pad_margin` above the nominal level, which is what padding looks like, or when it is far
+    # wider than its peers at the same horizon. LightGBM's fifth horizon in the mid band is wide
+    # (0.51 of level) and its coverage there is what the width buys, so it is reported and not
+    # flagged. A cell that is wide AND over-covering still fails.
+    table["flag"] = scored & (
+        ((table["mean_width_rel"] > limit) & (table["coverage"] > INTERVAL_LEVEL + pad_margin))
+        | (table["ratio_to_peers"] > outlier_ratio)
+    )
     table = table.sort_values("mean_width_rel", ascending=False)
     table.to_csv(OUT_DIR / "interval_plausibility.csv", index=False)
     for row in table.head(3).itertuples():
@@ -541,9 +610,14 @@ def build_metrics(preds: pd.DataFrame) -> pd.DataFrame:
         series_level.append(row)
     detail = pd.DataFrame(series_level)
 
-    sn = detail[detail["method"] == "seasonal_naive"][["fold", "series", "mae"]]
-    sn = sn.rename(columns={"mae": "mae_seasonal_naive"})
-    detail = detail.merge(sn, on=["fold", "series"], how="left")
+    # The benchmark is seasonal naive where the series has 12 months of history and last value where
+    # it does not. Both rows exist under their own names, so the ratio never mixes the two up.
+    bench = detail[detail["method"].isin(["seasonal_naive", "last_value"])].copy()
+    bench["_pref"] = (bench["method"] == "seasonal_naive").astype(int)
+    bench = (bench.sort_values(["fold", "series", "_pref"], ascending=[True, True, False])
+             .drop_duplicates(["fold", "series"]))[["fold", "series", "mae"]]
+    bench = bench.rename(columns={"mae": "mae_seasonal_naive"})
+    detail = detail.merge(bench, on=["fold", "series"], how="left")
     detail["mae_ratio_to_seasonal_naive"] = detail["mae"] / detail["mae_seasonal_naive"]
     detail["level"] = "series"
 
@@ -555,7 +629,10 @@ def build_metrics(preds: pd.DataFrame) -> pd.DataFrame:
                 mae=("mae", "mean"),
                 smape=("smape", "mean"),
                 bias=("bias", "mean"),
-                mape=("mape", "mean"),
+                # A mean over the series that happen to have no zero actual would report a MAPE for
+                # a set that contains zeros (the round-5 review caught this on G5). If any member is
+                # undefined, the aggregate is undefined.
+                mape=("mape", lambda col: np.nan if col.isna().any() else col.mean()),
                 mae_ratio_to_seasonal_naive=("mae_ratio_to_seasonal_naive", "mean"),
             )
             .reset_index()

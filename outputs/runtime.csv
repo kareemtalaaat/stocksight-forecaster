@@ -2,8 +2,8 @@ step,label,seconds
 src.generate_data,generate the daily dataset,0.3
 src.build_monthly,aggregate to months and check completeness,0.3
 src.cluster_series,group the series,0.7
-src.backtest,run the backtest,16.4
-src.final_forecast,score the holdout and forecast the future,8.6
-src.residual_checks,check the residuals,0.5
-src.sample_plot,plot three sample series,0.7
-TOTAL,all steps,27.4
+src.backtest,run the backtest,19.6
+src.final_forecast,score the holdout and forecast the future,9.5
+src.residual_checks,check the residuals,0.7
+src.sample_plot,plot three sample series,0.8
+TOTAL,all steps,31.9

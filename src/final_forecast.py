@@ -142,12 +142,15 @@ def main() -> None:
                 low = high = np.nan
                 q = quantiles.get(method)
                 if model_bounds is not None and model_bounds[0] is not None:
-                    low, high = float(model_bounds[0][h]), float(model_bounds[1][h])
+                    low = max(0.0, float(model_bounds[0][h]))
+                    high = float(model_bounds[1][h])
                 elif q is not None:
                     # rel_error is forecast - actual, so solving for the actual puts the high error
                     # quantile on the lower bound and the low quantile on the upper bound.
                     scale = scale_for(method, h + 1, series, band)
-                    low = point[h] - q.loc[h + 1, "q_high"] * scale
+                    # Units sold cannot be negative, so the lower bound stops at zero (round-5
+                    # review found negative bounds in this file and in the sample plot).
+                    low = max(0.0, point[h] - q.loc[h + 1, "q_high"] * scale)
                     high = point[h] - q.loc[h + 1, "q_low"] * scale
                 rows.append(
                     {
@@ -220,6 +223,16 @@ def main() -> None:
         point, variant = holt_winters(values) if champion == "holt_winters" else (
             forecast_with(champion, values, wide, groups, len(values) - 1), champion)
         limited = len(observed) < MIN_HISTORY_HW
+        # A limited-history series is not forecast by the champion: holt_winters falls back to a
+        # seasonal copy, and calling that "holt_winters" in this file would be a mislabel (round-5
+        # review). The row carries the method that actually produced the number.
+        if variant == "fallback_seasonal_naive":
+            method_label = "seasonal_naive"
+        elif variant == "fallback_last_value":
+            method_label = "last_value"
+        else:
+            method_label = champion
+        quant_for_series = quantiles.get(method_label, quant)
         for h in range(HORIZON):
             future_rows.append(
                 {
@@ -228,11 +241,11 @@ def main() -> None:
                     "group": groups.get(series, "unknown"),
                     "month": future_columns[h], "h": h + 1,
                     "forecast": float(point[h]),
-                    "lower": float(max(0.0, point[h] - quant.loc[h + 1, "q_high"] * scale_for(
-                        champion, h + 1, series, bands[series]))),
-                    "upper": float(point[h] - quant.loc[h + 1, "q_low"] * scale_for(
-                        champion, h + 1, series, bands[series])),
-                    "method": champion,
+                    "lower": float(max(0.0, point[h] - quant_for_series.loc[h + 1, "q_high"]
+                                        * scale_for(method_label, h + 1, series, bands[series]))),
+                    "upper": float(point[h] - quant_for_series.loc[h + 1, "q_low"]
+                                   * scale_for(method_label, h + 1, series, bands[series])),
+                    "method": method_label,
                     "limited_history": limited,
                     "method_note": variant,
                 }

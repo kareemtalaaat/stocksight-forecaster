@@ -1,0 +1,7 @@
+group,series,history_at_first_origin,longest_member,longest_history,trial_fit_ok,chosen,reason
+G0,S1-I2,54,S1-I2,54,True,True,fitted
+G1,S1-I6,54,S1-I6,54,True,True,fitted
+G2,S1-I3,54,S1-I3,54,True,True,fitted
+G3,S1-I5,12,S1-I5,12,False,False,no member reaches 30 months at the first fold origin
+G4,S1-I1,54,S1-I1,54,True,True,fitted
+G5,S5-I6,54,S5-I6,54,True,True,fitted

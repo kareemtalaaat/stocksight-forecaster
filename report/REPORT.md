@@ -8,8 +8,8 @@
 `outputs/forecast_future.csv`, one row per series and month, with an 80% interval beside every point.
 
 On the one-time holdout its MAE was **17.51** units per series-month against **26.27** for
-copying last year's number, **33% better**. Its 80% interval covered **82%**
-of holdout series-months at a mean width of **63.6** units, close to the 80% it claims. It runs
+copying last year's number, **33% better**. Its 80% interval covered **84%**
+of holdout series-months at a mean width of **69.3** units, close to the 80% it claims. It runs
 **low** by 7.6 units on average, more at six months than at one, so plan safety stock
 inside the interval rather than on the point forecast.
 
@@ -18,11 +18,11 @@ Every method the brief asks for, scored on the development folds and then once o
 <!-- REPORT_COMPARISON_TABLE -->
 | Method | Series | Dev MAE | Holdout MAE | Holdout coverage |
 | --- | --- | --- | --- | --- |
-| **Holt-Winters (selected)** | 30 | 18.00 | 17.51 | 0.822 |
-| LightGBM | 30 | 23.82 | 20.79 | 0.800 |
+| **Holt-Winters (selected)** | 30 | 18.00 | 17.51 | 0.839 |
+| LightGBM | 30 | 23.82 | 20.79 | 0.844 |
 | SARIMA | 6 | 22.05 | 16.91 | 0.778 |
-| Seasonal naive | 30 | 31.40 | 26.27 | 0.872 |
-| Naive | 30 | 55.12 | 60.38 | 0.644 |
+| Seasonal naive | 30 | 29.38 | 26.27 | 0.850 |
+| Naive | 30 | 55.12 | 60.38 | 0.617 |
 <!-- /REPORT_COMPARISON_TABLE -->
 
 SARIMA is fitted on six representative series rather than thirty, so its row is the mean over those
@@ -30,8 +30,9 @@ six and is not comparable series for series; the selection was made from the fou
 every series.
 
 **How to use it.** Reorder to the point forecast for the month, adjusted for the lead time you actually
-have, and size safety stock to the interval rather than the point. The five item-I5 series have less
-than a year of history, so their forecast is a seasonal copy rather than an estimated pattern; they are
+have, and size safety stock to the interval rather than the point. The five item-I5 series have 18
+months of history, so their forecast is a seasonal copy of the last twelve months rather than an
+estimated seasonal pattern; they are
 flagged `limited_history = True` and are worth checking by hand. Re-run `python -m src.run_all` when new
 months arrive, and the holdout becomes ordinary history.
 
@@ -60,7 +61,7 @@ next step before any order is placed.
 months than at one. The interval is wide enough to carry that, which is why the advice is to plan
 inside it rather than to correct the point.
 
-**The range is close to its claim but not exact** - 82% observed against the 80%
+**The range is a little wide on the holdout** - 84% observed against the 80%
 claimed. Both are stated rather than corrected: correcting them after seeing the test period would stop
 it being a test.
 

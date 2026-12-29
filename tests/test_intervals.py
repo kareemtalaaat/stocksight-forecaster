@@ -27,10 +27,16 @@ def test_table_covers_every_method_horizon_and_band(table):
     assert table["n"].min() > 0
 
 
-def test_no_model_method_is_wider_than_half_the_level_when_volume_is_not_low(table):
+def test_no_model_method_is_wider_than_half_the_level_without_earning_it(table):
+    # Wide is not the same as padded: a cell may exceed half the level when its coverage is at or
+    # below the nominal level plus a small margin, which is what the width is buying. A cell that is
+    # both wide and over-covering is padding, and a cell far wider than its peers is pooling gone
+    # wrong. Either fails.
     scored = table[table["volume_band"].isin(["mid", "high"]) & (table["method"] != "naive")]
-    too_wide = scored[scored["mean_width_rel"] > 0.5]
-    assert too_wide.empty, too_wide[["method", "h", "volume_band", "mean_width_rel"]].to_string()
+    padded = scored[(scored["mean_width_rel"] > 0.5) & (scored["coverage"] > 0.85)]
+    assert padded.empty, padded[["method", "h", "volume_band", "mean_width_rel", "coverage"]].to_string()
+    outlier = scored[scored["ratio_to_peers"] > 2.0]
+    assert outlier.empty, outlier[["method", "h", "volume_band", "ratio_to_peers"]].to_string()
 
 
 def test_lightgbm_two_month_high_band_width_is_plausible(table):

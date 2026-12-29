@@ -1,4 +1,4 @@
 series,why_chosen,group,holdout_months_inside_interval,holdout_months,mean_actual,mae
 S1-I1,highest volume,G4,5,6,814.1666666666666,26.35308002504924
-S1-I5,shortest history (G3),G3,5,6,421.5,32.666666666666664
-S5-I6,sparsest (G5),G5,5,6,1.6666666666666667,0.8377571108008595
+S1-I5,shortest history (G3),G3,4,6,421.5,32.666666666666664
+S5-I6,sparsest (G5),G5,6,6,1.6666666666666667,0.8377571108008595
