@@ -16,7 +16,7 @@ which is the seasonal naive forecast.
 | --- | --- |
 | Forecast horizon | 6 months |
 | History used for development | 54 months, 2019-01 to 2023-06 |
-| Backtest design | 3 expanding-window folds, 6 test months each, inside the development window |
+| Backtest design | 3 scored expanding-window folds, 6 test months each, inside the development window, plus one warm-up fold before them that is never scored and exists only so the first scored fold can draw its interval width from earlier data |
 | Fold 1 | train 2019-01 to 2021-12, test 2022-01 to 2022-06 |
 | Fold 2 | train 2019-01 to 2022-06, test 2022-07 to 2022-12 |
 | Fold 3 | train 2019-01 to 2022-12, test 2023-01 to 2023-06 |
