@@ -244,7 +244,7 @@ def main() -> None:
 
                                                                 
     picks = ["S1-I1", "S5-I6"]
-    fig, axes = plt.subplots(1, 2, figsize=(13, 5))
+    fig, axes = plt.subplots(len(picks), 1, figsize=(12, 10.5))  # stacked: the report needs a tall chart
     for ax, series in zip(axes, picks):
         hist = wide.loc[series].dropna()
         fut = future[future["series"] == series]

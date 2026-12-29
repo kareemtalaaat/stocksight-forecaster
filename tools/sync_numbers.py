@@ -85,6 +85,30 @@ def holdout_table() -> str:
     ])
 
 
+def report_comparison_table() -> str:
+    """The two-page report's comparison table: development MAE, the one-time holdout MAE and coverage."""
+    metrics = pd.read_csv(OUT / "backtest_metrics.csv")
+    overall = metrics[metrics["level"] == "method_overall"]
+    hold = pd.read_csv(OUT / "holdout_summary.csv")
+    names = {"holt_winters": "Holt-Winters", "lightgbm": "LightGBM", "sarima": "SARIMA",
+             "seasonal_naive": "Seasonal naive", "naive": "Naive"}
+    order = ["holt_winters", "lightgbm", "sarima", "seasonal_naive", "naive"]
+    lines = ["| Method | Series | Dev MAE | Holdout MAE | Holdout coverage |",
+             "| --- | --- | --- | --- | --- |"]
+    for method in order:
+        dev = overall[overall["method"] == method]
+        ho = hold[hold["method"] == method]
+        if dev.empty or ho.empty:
+            continue
+        dev, ho = dev.iloc[0], ho.iloc[0]
+        name = names[method]
+        if method == "holt_winters":
+            name = f"**{name} (selected)**"
+        lines.append(f"| {name} | {int(ho['n_series'])} | {fmt(dev['mae'])} | {fmt(ho['mae'])} | "
+                     f"{ho['coverage']:.3f} |")
+    return "\n".join(lines)
+
+
 def method_table() -> str:
     """The five-method development comparison, compact, for the two-page report."""
     metrics = pd.read_csv(OUT / "backtest_metrics.csv")
@@ -343,6 +367,7 @@ def main() -> None:
     blocks = {
         "BACKTEST_TABLE": backtest_table(),
         "METHOD_TABLE": method_table(),
+        "REPORT_COMPARISON_TABLE": report_comparison_table(),
         "INTERVAL_TABLE": interval_table(),
         "GROUP_TABLE": group_table(),
         "RESIDUAL_TABLE": residual_table(),
@@ -355,8 +380,7 @@ def main() -> None:
     changed = []
     for path, markers in ((README, ["BACKTEST_TABLE", "INTERVAL_TABLE", "GROUP_TABLE", "HOLDOUT_DETAIL_TABLE",
                                     "RESIDUAL_TABLE", "RESIDUAL_SUMMARY_TABLE"]),
-                          (REPORT, ["METHOD_TABLE", "HOLDOUT_TABLE", "GROUP_GAIN_TABLE", "RESIDUAL_SUMMARY_TABLE",
-                                    ])):
+                          (REPORT, ["REPORT_COMPARISON_TABLE"])):
         current = path.read_text(encoding="utf-8")
         updated = current
         for marker in markers:
